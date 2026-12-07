@@ -32,14 +32,15 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；
   - DeepSeek 只显示 API 余额；
   - Claude 的额度要先装上 TokenDock 自带的 [Claude 额度插件](#claude-额度插件)。没装的话读不到 Claude 的额度，但它的 token、费用和会话照常统计。
-- **今日数字**：今日 token 和费用、运行中的会话数、最近一分钟平均每秒多少 token。
+- **今日数字**：今日 token 和费用、运行中的会话数、最近一分钟平均每秒多少 token。会话数和每秒 token 数是一个按钮，鼠标移上去或点一下，会弹出「运行中的会话」汇总卡：各家正在跑的会话和各自每秒多少 token，按速度排，最多 8 个。
 - **悬停卡**：鼠标移到 Logo 上会弹出，内容有：
   - 额度和重置时间；
   - 今日、本月的 token 和费用；
   - Codex 的重置卡张数；
   - 运行中的会话：标题、模型、子代理数、上下文占用。
 - **仪表盘**：
-  - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比；
+  - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比（按工具分 Claude、GPT、Gemini、DeepSeek、其他）；
+  - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent 的用量；
   - 趋势：柱状图或 K 线，时间范围从 7 天到全部。
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；
@@ -284,8 +285,9 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Claude Code 的会话日志 `~/.claude/projects/**/*.jsonl` | 每次回复的模型名和 token 数、会话标题 |
 | Codex 的会话日志 `~/.codex/sessions`、`~/.codex/archived_sessions`（含新版 Codex 压缩过的 `.jsonl.zst`） | token 数、5 小时和周额度、套餐名 |
 | Codex 的会话标题 `~/.codex/session_index.jsonl` | 标题 |
-| Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
-| Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话、时间这几列；不读预览、摘要和全文搜索表 |
+| Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db`、`~/.gemini/antigravity-acp/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
+| Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话这几列；不读预览、摘要和全文搜索表 |
+| Zed 的对话库 `threads.db`：Windows `%LOCALAPPDATA%\Zed\threads\threads.db`，macOS `~/Library/Application Support/Zed/threads/threads.db`，Linux `$XDG_DATA_HOME/zed/threads/threads.db`（没设时 `~/.local/share/zed/threads/threads.db`） | 每个对话的标题，以及模型名和 token 数（在内存里解压对话数据后只取这两样）；对话内容不存 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
 | `~/.token-dock/claude-quota/claude-*.json` | Claude 的 5 小时和周额度，由 [Claude 额度插件](#claude-额度插件)写出。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
 | `~/.gemini/antigravity/daemon` | 本机 Antigravity 服务的端口和访问令牌，只在内存里用，不存、不写日志 |
@@ -322,7 +324,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 ```powershell
 npm run dev        # 开发模式
-npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3；核对脚本读 Codex 压缩日志 .jsonl.zst 的那部分要 3.14+）
+npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3；核对脚本读 Codex 压缩日志 .jsonl.zst 和 Zed 对话库的那部分要 3.14+）
 npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe（Windows）或 release/TokenDock-darwin-<arch>/TokenDock.app（macOS）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # Windows：做成发布用的 zip 和校验文件
 bash scripts/make-release-zip-mac.sh                                               # macOS：做成发布用的 zip 和校验文件
