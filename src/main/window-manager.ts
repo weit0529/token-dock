@@ -22,6 +22,8 @@ const WM_SETTINGCHANGE = 0x001a;
 const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
 const GLASS_DEBOUNCE_MS = 150;
+export const POWER_RECHECK_MS = 5_000;
+export const POWER_RECHECK_IDLE_SECONDS = 5;
 export const AUTOHIDE_POLL_MS = 50;
 /** 收起且鼠标不在热区时的轮询间隔（放慢以降低常驻 CPU；进入热区或展开时立即切回 50 ms）。 */
 export const AUTOHIDE_COLLAPSED_POLL_MS = 150;
@@ -41,6 +43,7 @@ export interface WindowManagerDeps {
   store: SettingsStore;
   /** 设置改了以后通知数据核心、开机自启等。 */
   onSettingsChanged(next: Settings, prev: Settings): void;
+  onPowerRecovered?: () => void;
   refreshNow(): Promise<{ ok: boolean }>;
   quit(): void;
   log(line: string): void;
@@ -82,6 +85,7 @@ export class WindowManager {
   private cardPointerInside = false;
 
   private dockReport: Size | null = null;
+  private lastLayoutSkip: string | null = null;
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
   private cardShownRect: Rect | null = null;
@@ -90,6 +94,7 @@ export class WindowManager {
   private collapsed = false;
   private autohideTimer: ReturnType<typeof setTimeout> | null = null;
   private autohideDelayMs = 0;
+  private lastAutohideTickAt: number | null = null;
   private hotSince: number | null = null;
   private leaveSince: number | null = null;
   private lastCursor: { x: number; y: number } | null = null;
@@ -97,6 +102,7 @@ export class WindowManager {
   private autohideIdle = false;
   private suspended = false;
   private screenLocked = false;
+  private powerRecheckTimer: ReturnType<typeof setInterval> | null = null;
   private cachedDisplay: Electron.Display | null = null;
   private keyboardFocus = false;
   private menuOpen = false;
@@ -122,9 +128,15 @@ export class WindowManager {
     this.dock.on('blur', () => {
       if (this.hover?.pinned) this.unpin();
     });
-    this.dock.on('session-end', () => this.dispose());
+    this.dock.on('session-end', () => {
+      if (IS_WIN) this.deps.log('收到系统会话结束通知 session-end');
+      this.dispose();
+    });
 
     if (IS_WIN) {
+      this.dock.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+        this.deps.log(`小条渲染进程退出 render-process-gone reason=${reason} exitCode=${exitCode}`);
+      });
       // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
       for (const msg of [WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST]) {
         this.dock.hookWindowMessage(msg, () => this.scheduleGlass('系统设置变化'));
@@ -161,9 +173,11 @@ export class WindowManager {
     powerMonitor.on('suspend', () => {
       this.suspended = true;
       this.pauseAutohide();
+      this.powerChanged('suspend');
     });
     powerMonitor.on('resume', () => {
       this.suspended = false;
+      this.powerChanged('resume');
       this.cachedDisplay = null;
       this.scheduleGlass('睡眠唤醒');
       if (!this.screenLocked) this.layout();
@@ -171,9 +185,11 @@ export class WindowManager {
     powerMonitor.on('lock-screen', () => {
       this.screenLocked = true;
       this.pauseAutohide();
+      this.powerChanged('lock-screen');
     });
     powerMonitor.on('unlock-screen', () => {
       this.screenLocked = false;
+      this.powerChanged('unlock-screen');
       this.cachedDisplay = null;
       if (!this.suspended) this.layout();
     });
@@ -431,8 +447,22 @@ export class WindowManager {
     }
   }
 
+  private reportKeyForLog(): string {
+    // 报告来自界面，日志只接受已知的摆法，不写入任意文本。
+    if (!this.dockReport) return '无';
+    const { key } = this.dockReport;
+    return /^(right|top)\/(float|appbar)$/.test(key) ? key : '无效';
+  }
+
+  private logLayoutSkip(reason: string): void {
+    if (!IS_WIN || this.lastLayoutSkip === reason) return;
+    this.lastLayoutSkip = reason;
+    this.deps.log(`跳过小条布局，${reason}`);
+  }
+
   layout(): void {
-    if (this.disposed || !this.dock || this.dock.isDestroyed() || !this.ready.dock) return;
+    if (this.disposed) return this.logLayoutSkip('窗口管理器已释放');
+    if (!this.dock || this.dock.isDestroyed() || !this.ready.dock) return this.logLayoutSkip('小条没就绪');
     const s = this.effectiveSettings();
     const d = this.display();
     const sf = d.scaleFactor;
@@ -452,6 +482,7 @@ export class WindowManager {
           setWindowRectPx(hwnd, px);
           this.dockRect = screen.screenToDipRect(null, px);
           setCorners(hwnd, false);
+          this.lastLayoutSkip = null;
           this.showDock();
           this.positionCard();
           return;
@@ -462,8 +493,10 @@ export class WindowManager {
       this.dock.setAlwaysOnTop(true);
     }
 
-    const report = this.dockReport && this.dockReport.key === dockLayoutKey(s.orientation, s.layer) ? this.dockReport : null;
-    if (!report) return; // 等界面按新的摆法报告尺寸
+    const key = dockLayoutKey(s.orientation, s.layer);
+    const report = this.dockReport;
+    if (!report || report.key !== key) return this.logLayoutSkip(`等尺寸报告 当前=${key} 已有=${this.reportKeyForLog()}`);
+    this.lastLayoutSkip = null;
     const rect = floatingDockRect(s.orientation, d.workArea, report);
     this.dockRect = rect;
     this.setWindowBounds(this.dock, rect, sf);
@@ -493,6 +526,10 @@ export class WindowManager {
   private showDock(): void {
     if (this.dock.isVisible()) return;
     this.dock.showInactive();
+    if (IS_WIN && this.effectiveSettings().layer !== 'appbar') {
+      this.dock.setAlwaysOnTop(true);
+      this.dock.moveTop();
+    }
     // 隐藏后再显示时重设一次磨砂（系统重建窗口表面后模糊可能丢）
     this.refreshGlass('重新显示');
   }
@@ -597,6 +634,33 @@ export class WindowManager {
     return this.suspended || this.screenLocked;
   }
 
+  private powerChanged(event: string): void {
+    if (IS_WIN || IS_MAC) this.deps.log(`电源通知 ${event} suspended=${this.suspended} screenLocked=${this.screenLocked}`);
+    if (!IS_WIN || this.disposed) return;
+    if (!this.isPowerPaused()) return this.stopPowerRecheck();
+    if (this.powerRecheckTimer) return;
+
+    // Windows 可能漏发恢复通知，或在唤醒后才送达暂停通知。仅在确认有活动时解除暂停。
+    this.powerRecheckTimer = setInterval(() => {
+      if (this.disposed || !this.isPowerPaused()) return this.stopPowerRecheck();
+      if (powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) !== 'active') return;
+      this.deps.log(`电源自愈，清除前 suspended=${this.suspended} screenLocked=${this.screenLocked}`);
+      this.suspended = false;
+      this.screenLocked = false;
+      this.cachedDisplay = null;
+      this.deps.onPowerRecovered?.();
+      this.layout();
+      this.stopPowerRecheck();
+      // 布局成功且已恢复自动隐藏时，立即检查一次鼠标是否已在细线上。
+      if (this.autohideTimer) this.autohideTick();
+    }, POWER_RECHECK_MS);
+  }
+
+  private stopPowerRecheck(): void {
+    if (this.powerRecheckTimer) clearInterval(this.powerRecheckTimer);
+    this.powerRecheckTimer = null;
+  }
+
   private autohideDelay(): number {
     if (!this.collapsed || this.hotSince !== null) return AUTOHIDE_POLL_MS;
     return this.autohideIdle ? AUTOHIDE_IDLE_POLL_MS : AUTOHIDE_COLLAPSED_POLL_MS;
@@ -650,6 +714,7 @@ export class WindowManager {
     const d = this.cachedDisplay ?? this.display();
     const p = screen.getCursorScreenPoint();
     const now = Date.now();
+    if (IS_WIN) this.lastAutohideTickAt = now;
     if (this.collapsed) {
       if (inHotZone(s.orientation, p, d.bounds, d.workArea)) {
         this.clearAutohideIdle();
@@ -760,7 +825,23 @@ export class WindowManager {
 
   // ---------- 设置窗口 ----------
 
+  private logDockState(): void {
+    const { layer, orientation } = this.effectiveSettings();
+    const visible = (win: BrowserWindow | null) => !!win && !win.isDestroyed() && win.isVisible();
+    const metrics = (d: Electron.Display | null) => d && { bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor };
+    this.deps.log(`打开设置前的小条诊断 ${JSON.stringify({
+      layer, orientation, collapsed: this.collapsed, suspended: this.suspended, screenLocked: this.screenLocked, disposed: this.disposed,
+      autohideTimer: this.autohideTimer !== null, autohideDelayMs: this.autohideDelayMs,
+      lastTickAgoMs: this.lastAutohideTickAt === null ? null : Date.now() - this.lastAutohideTickAt,
+      powerRecheckTimer: this.powerRecheckTimer !== null,
+      reportKey: this.reportKeyForLog(), layoutKey: dockLayoutKey(orientation, layer),
+      edgeVisible: visible(this.edge), dockVisible: visible(this.dock),
+      cachedDisplay: metrics(this.cachedDisplay), primaryDisplay: metrics(screen.getPrimaryDisplay()),
+    })}`);
+  }
+
   openSettings(tab?: SettingsTab): void {
+    if (IS_WIN) this.logDockState();
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
       if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
       this.settingsWin.show();
@@ -1030,6 +1111,11 @@ export class WindowManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (IS_WIN) {
+      this.deps.log('释放窗口管理器 dispose');
+      this.stopPowerRecheck();
+      this.destroyEdge();
+    }
     this.stopAutohide();
     this.destroyCard();
     this.appbar?.remove();
