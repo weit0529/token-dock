@@ -59,7 +59,7 @@ const app = Object.assign(new EventEmitter(), {
   whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
-const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => 'active' });
+const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => 'locked', getSystemIdleTime: () => 0 });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
 type RequestListener = (details: { url: string }, callback: (response: { cancel: boolean }) => void) => void;
 const handle = vi.fn<(channel: string, listener: IpcListener) => void>();
@@ -99,7 +99,7 @@ vi.mock('../../src/main/settings-store', () => ({
 }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false, isTransparencyEnabled: () => true }));
-vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1) }));
+vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1), isSessionLocked: () => false }));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/win32/updater', () => ({

@@ -9,7 +9,7 @@ import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
 import { ABE_RIGHT, ABE_TOP, ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBAR_CALLBACK, AppBar } from './win32/appbar';
-import { hwndOf } from './win32/ffi';
+import { hwndOf, isSessionLocked } from './win32/ffi';
 import { disableFrosted, enableFrosted, isEnergySaverOn, setCorners } from './win32/glass';
 import { isTransparencyEnabled } from './win32/registry';
 import { setWindowRectPx } from './win32/window-pos';
@@ -103,6 +103,7 @@ export class WindowManager {
   private suspended = false;
   private screenLocked = false;
   private powerRecheckTimer: ReturnType<typeof setInterval> | null = null;
+  private loggedSessionFallback = false;
   private cachedDisplay: Electron.Display | null = null;
   private keyboardFocus = false;
   private menuOpen = false;
@@ -643,8 +644,19 @@ export class WindowManager {
     // Windows 可能漏发恢复通知，或在唤醒后才送达暂停通知。仅在确认有活动时解除暂停。
     this.powerRecheckTimer = setInterval(() => {
       if (this.disposed || !this.isPowerPaused()) return this.stopPowerRecheck();
-      if (powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) !== 'active') return;
-      this.deps.log(`电源自愈，清除前 suspended=${this.suspended} screenLocked=${this.screenLocked}`);
+      // 漏掉解锁通知时 Chromium 的锁屏缓存也可能没更新，优先用实时会话状态。
+      const locked = isSessionLocked();
+      if (locked === true) return;
+      if (locked === null && !this.loggedSessionFallback) {
+        this.loggedSessionFallback = true;
+        this.deps.log('会话锁定状态查询失败，改用 getSystemIdleState');
+      }
+      const active = locked === null
+        ? powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'active'
+        : powerMonitor.getSystemIdleTime() < POWER_RECHECK_IDLE_SECONDS;
+      if (!active) return;
+      const source = locked === null ? 'getSystemIdleState' : '会话查询';
+      this.deps.log(`电源自愈，清除前 suspended=${this.suspended} screenLocked=${this.screenLocked} 依据=${source}`);
       this.suspended = false;
       this.screenLocked = false;
       this.cachedDisplay = null;
@@ -830,7 +842,8 @@ export class WindowManager {
     const visible = (win: BrowserWindow | null) => !!win && !win.isDestroyed() && win.isVisible();
     const metrics = (d: Electron.Display | null) => d && { bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor };
     this.deps.log(`打开设置前的小条诊断 ${JSON.stringify({
-      layer, orientation, collapsed: this.collapsed, suspended: this.suspended, screenLocked: this.screenLocked, disposed: this.disposed,
+      layer, orientation, collapsed: this.collapsed, suspended: this.suspended, screenLocked: this.screenLocked,
+      sessionLocked: isSessionLocked(), disposed: this.disposed,
       autohideTimer: this.autohideTimer !== null, autohideDelayMs: this.autohideDelayMs,
       lastTickAgoMs: this.lastAutohideTickAt === null ? null : Date.now() - this.lastAutohideTickAt,
       powerRecheckTimer: this.powerRecheckTimer !== null,
