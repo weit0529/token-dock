@@ -62,7 +62,7 @@ describe('悬停卡：Codex 没有 5 小时限制', () => {
     expect(html).not.toContain('5 小时（内圈）');
     expect(html).toContain('>一周</span>');
     expect(html).toContain('<div class="note">这个套餐没有 5 小时限制</div>');
-    expect(html).toContain('用一张可以把一周的额度重置');
+    expect(html).toContain('使用后可重置一周额度；');
   });
 
   it('Plus 对照：两块都在、标题带内外圈、没有灰字说明', () => {
@@ -70,6 +70,6 @@ describe('悬停卡：Codex 没有 5 小时限制', () => {
     expect(html).toContain('5 小时（内圈）');
     expect(html).toContain('一周（外圈）');
     expect(html).not.toContain('这个套餐没有 5 小时限制');
-    expect(html).toContain('用一张可以把 5 小时和一周的额度都重置');
+    expect(html).toContain('使用后可重置 5 小时与一周额度；');
   });
 });

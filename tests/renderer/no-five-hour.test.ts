@@ -60,7 +60,7 @@ describe('没有 5 小时限制时周额度过了重置时间', () => {
 
   it('刚用过、顶部没有提示时照旧写完整的一句', () => {
     const card = codex({ week: { ...win(100), isReset: true } });
-    expect(resetLine(card, 'week', now)).toBe('已过重置时间，按满额显示；下次用 Codex 时更新');
+    expect(resetLine(card, 'week', now)).toBe('已过重置时间，下次使用 Codex 时更新');
   });
 });
 
