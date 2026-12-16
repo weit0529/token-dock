@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ProviderState } from '../../src/core/providers/quota-service';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
 import { DEFAULT_SETTINGS } from '../../src/shared/contracts';
+import { srText } from '../../src/renderer/src/text';
 
 vi.stubGlobal('window', { tokendock: new Proxy({}, { get: () => () => () => undefined }) });
 const { Dock } = await import('../../src/renderer/src/Dock');
@@ -39,19 +40,26 @@ function hoverCard(kind: 'prolite' | 'plus'): string {
 }
 
 const circles = (html: string) => html.match(/<circle /g)?.length ?? 0;
+/** 小条按钮下面那行看得见的文字（去掉标签），不含读屏说明（审查第 2 轮第 4 条）。 */
+const visibleVals = (html: string) => (html.match(/<span class="vals[^"]*">(.*?)<\/span><\/span>/)?.[1] ?? '').replace(/<[^>]+>/g, '');
+/** 某个半径上那段彩色弧的长度（stroke-dasharray）；没有就是 null。 */
+const arc = (html: string, r: number) => html.match(new RegExp(`<circle[^>]*r="${r}"[^>]*stroke-dasharray="([^"]+)"`))?.[1] ?? null;
 
 describe('小条：Codex 没有 5 小时限制', () => {
   it('Pro Lite 只画外圈（轨道 + 弧各一个圆），下面只写周额度', () => {
     const html = dockButton('prolite');
     expect(circles(html)).toBe(2);
-    expect(html).toContain('86%');
-    expect(html).not.toContain('class="sep"');
+    expect(visibleVals(html)).toBe('86%');
+    expect(html).not.toContain('r="15"');
+    // 单圈画在外圈半径上，弧长和同样周额度的 Plus 外圈一样
+    expect(arc(html, 21)).not.toBeNull();
+    expect(arc(html, 21)).toBe(arc(dockButton('plus'), 21));
   });
 
   it('Plus 对照：两圈（4 个圆），写「27%/86%」', () => {
     const html = dockButton('plus');
     expect(circles(html)).toBe(4);
-    expect(html).toMatch(/27%.*class="sep".*86%/);
+    expect(visibleVals(html)).toBe('27%/86%');
   });
 });
 
@@ -71,5 +79,23 @@ describe('悬停卡：Codex 没有 5 小时限制', () => {
     expect(html).toContain('一周（外圈）');
     expect(html).not.toContain('这个套餐没有 5 小时限制');
     expect(html).toContain('使用后可重置 5 小时与一周额度；');
+  });
+});
+
+describe('Claude 只读到一个窗口、好久没用且已过重置时间（审查第 2 轮第 5 条）', () => {
+  const reset = { usedPercent: 40, resetsAt: now - 60_000 };
+  it.each([
+    { name: '只有一周', fiveHour: null, week: reset },
+    { name: '只有 5 小时', fiveHour: reset, week: null },
+  ])('$name：悬停卡和读屏里「按满额显示」各只出现一次', ({ fiveHour, week }) => {
+    const reading = { provider: 'claude' as const, plan: 'Pro', seenAt: now - 2 * H, fiveHour, week };
+    const settings = { order: DEFAULT_SETTINGS.order, shown: { claude: true, codex: false, gemini: false, deepseek: false } };
+    const snap = buildSnapshot({ now, settings, states: [{ provider: 'claude', reading, status: ok, lastAttemptAt: now }], metrics: null, backfillPercent: null });
+    const claude = snap.providers[0]!;
+    expect(claude.notice?.text).toContain('按满额显示');
+    const html = renderToStaticMarkup(createElement(Card, { snapshot: snap, settings: DEFAULT_SETTINGS, hover: { id: 'claude', pinned: false } }));
+    const count = (text: string) => text.split('按满额显示').length - 1;
+    expect(count(html)).toBe(1);
+    expect(count(srText(claude, now, 60))).toBe(1);
   });
 });

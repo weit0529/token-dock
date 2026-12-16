@@ -68,10 +68,9 @@ describe('Claude 只读到一个窗口、好久没用且已过重置时间（审
   const empty: QuotaWindow = { remainingPercent: null, resetsAt: null, isReset: false, isLow: false, seenAt: '2026-12-16T07:00:00.000Z' };
   const claude = (extra: Partial<ProviderCard>) => codex({ id: 'claude', displayName: 'Claude', plan: 'Pro', status: 'stale', issue: 'idle', ...extra });
 
-  it('只有一周：周额度下面只写短句，读屏不重复「按满额显示」', () => {
+  it('只有一周：周额度下面只写短句（读屏不重复见 no-five-hour-render.test.ts）', () => {
     const card = claude({ fiveHour: empty, week: { ...win(100), isReset: true } });
     expect(resetLine(card, 'week', now)).toBe('已过重置时间');
-    expect(srText(card, now, 60)).not.toContain('按满额显示');
   });
 
   it('只有 5 小时：同样只写短句', () => {
