@@ -47,6 +47,14 @@ export function freqText(minutes: DeepSeekInterval): string {
   return `每 ${INTERVAL_LABEL[minutes]}查一次（可在设置里改）`;
 }
 
+/**
+ * 这个套餐没有 5 小时限制（Codex 的 Pro、Pro Lite 等）：读到了额度、但没有 5 小时窗口（第 17 轮 BUGFIX.md）。
+ * 读取中、从没读到时不算，那时两个窗口都还不知道。
+ */
+export function noFiveHour(card: ProviderCard): boolean {
+  return card.status !== 'loading' && card.status !== 'never' && Boolean(card.week) && !card.fiveHour;
+}
+
 /** 进度条下面那一行：什么时候重置。 */
 export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: number): string {
   const w = card[kind];
@@ -109,7 +117,7 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   }
   if (card.status === 'never') return notice;
   const plan = card.plan ? `${card.plan} 套餐；` : '';
-  const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
+  const five = noFiveHour(card) ? '没有 5 小时限制' : `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
   const cost = (v: number | null, unpriced: readonly string[] | undefined) => {
     if (v === null) return '（用到的模型没有单价）';
