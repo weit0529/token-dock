@@ -121,9 +121,11 @@ function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | 
   if (age > STALE_MS) {
     const days = Math.floor(age / DAY);
     const title = days >= 1 ? `${tool} ${days} 天没用了` : `${tool} 最近没在用`;
-    const bothReset = [reading.fiveHour, reading.week].every((w) => w?.resetsAt != null && w.resetsAt <= now);
-    const text = bothReset
-      ? `5 小时和一周都已过重置时间，按满额显示；下次用 ${tool} 时自动更新。`
+    const windows = [reading.fiveHour, reading.week].filter((w) => w !== null);
+    const allReset = windows.length > 0 && windows.every((w) => w.resetsAt !== null && w.resetsAt <= now);
+    const period = windows.length === 2 ? '5 小时和一周都' : reading.fiveHour ? '5 小时' : '一周';
+    const text = allReset
+      ? `${period}已过重置时间，按满额显示；下次用 ${tool} 时自动更新。`
       : id === 'gemini'
         ? '显示的是上次读到的数字，稍后自动重试。'
         : `显示的是上次读到的数字，下次用 ${tool} 时自动更新。`;
@@ -209,7 +211,8 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   return {
     ...base,
     plan: state?.plan ?? reading?.plan ?? null,
-    ...(reading ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now), week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
+    ...(reading?.fiveHour ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
+    ...(reading ? { week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
     ...v,
     updatedAt: iso(reading?.seenAt),
   };
