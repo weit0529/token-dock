@@ -60,8 +60,10 @@ export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: nu
   const w = card[kind];
   const other = card[kind === 'fiveHour' ? 'week' : 'fiveHour'];
   if (!w) return '';
-  // 没有 5 小时限制、好久没用时顶部提示已经说了「一周已过重置时间……」，这里只写短句；刚用过没有顶部提示时照旧写完整的一句
-  if (w.isReset && (other?.isReset || (noFiveHour(card) && card.issue === 'idle'))) return '已过重置时间';
+  // 只有这一个窗口（Codex 没有 5 小时限制、Claude 只读到一个窗口）且好久没用时，顶部提示已经说了「…已过重置时间，按满额显示」，
+  // 这里只写短句；刚用过、没有顶部提示时照旧写完整的一句（审查第 1 轮第 2 条）
+  const single = !other || other.remainingPercent === null;
+  if (w.isReset && (other?.isReset || (single && card.issue === 'idle'))) return '已过重置时间';
   if (w.isReset) return `已过重置时间，按满额显示；下次用 ${SOURCE_TOOL[card.id]} 时更新`;
   if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内没用过' : '一周内没用过';
   return w.resetsAt ? resetText(Date.parse(w.resetsAt), now) : '';

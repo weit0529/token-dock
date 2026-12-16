@@ -102,7 +102,8 @@ function parseReading(line: string): QuotaReading | null {
   let week: QuotaWindowReading | null = null;
   for (const value of [limits.primary, limits.secondary]) {
     const data = record(value);
-    if (!data || !isPercentage(data.used_percent)) continue;
+    if (!data) continue;
+    if (!isPercentage(data.used_percent)) return null; // 有窗口但数值坏了：整行不用，沿用上一条好的（审查第 1 轮第 1 条）
     const resetTime = typeof data.resets_at === 'number' ? new Date(data.resets_at * 1_000).getTime() : NaN;
     const window = { usedPercent: data.used_percent, resetsAt: Number.isFinite(resetTime) ? resetTime : null };
     if (data.window_minutes === 300) fiveHour = window;

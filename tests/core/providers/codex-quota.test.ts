@@ -95,6 +95,15 @@ it.each([
   expect((await readCodexQuota([dir.path], now)).reading?.plan).toBe(expected);
 });
 
+it('有 5 小时窗口但数值坏了：整行不用，沿用上一条好的读数', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const file = join(dir.path, 'rollout-bad.jsonl');
+  const bad = logLine(now, 0, { secondary: { used_percent: null, window_minutes: 300, resets_at: fiveHourReset } });
+  await writeFile(file, `${logLine(now - 60_000, 5)}\n${bad}\n`);
+  await utimes(file, new Date(now), new Date(now));
+  expect((await readCodexQuota([dir.path], now)).reading).toMatchObject({ seenAt: now - 60_000, fiveHour: { usedPercent: 5 } });
+});
+
 it('扫描近期写过的归档文件，并读取没有 limit_id 的老事件', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
   const archive = join(dir.path, '2026', '10', '15');

@@ -63,3 +63,19 @@ describe('没有 5 小时限制时周额度过了重置时间', () => {
     expect(resetLine(card, 'week', now)).toBe('已过重置时间，按满额显示；下次用 Codex 时更新');
   });
 });
+
+describe('Claude 只读到一个窗口、好久没用且已过重置时间（审查第 1 轮第 2 条）', () => {
+  const empty: QuotaWindow = { remainingPercent: null, resetsAt: null, isReset: false, isLow: false, seenAt: '2026-12-16T07:00:00.000Z' };
+  const claude = (extra: Partial<ProviderCard>) => codex({ id: 'claude', displayName: 'Claude', plan: 'Pro', status: 'stale', issue: 'idle', ...extra });
+
+  it('只有一周：周额度下面只写短句，读屏不重复「按满额显示」', () => {
+    const card = claude({ fiveHour: empty, week: { ...win(100), isReset: true } });
+    expect(resetLine(card, 'week', now)).toBe('已过重置时间');
+    expect(srText(card, now, 60)).not.toContain('按满额显示');
+  });
+
+  it('只有 5 小时：同样只写短句', () => {
+    const card = claude({ fiveHour: { ...win(100), isReset: true }, week: empty });
+    expect(resetLine(card, 'fiveHour', now)).toBe('已过重置时间');
+  });
+});
