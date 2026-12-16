@@ -60,8 +60,8 @@ export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: nu
   const w = card[kind];
   const other = card[kind === 'fiveHour' ? 'week' : 'fiveHour'];
   if (!w) return '';
-  // 没有 5 小时限制时只有一周：一周过了重置时间就和两个都过了一样，顶部提示已经说了，这里只写短句
-  if (w.isReset && (other?.isReset || noFiveHour(card))) return '已过重置时间';
+  // 没有 5 小时限制、好久没用时顶部提示已经说了「一周已过重置时间……」，这里只写短句；刚用过没有顶部提示时照旧写完整的一句
+  if (w.isReset && (other?.isReset || (noFiveHour(card) && card.issue === 'idle'))) return '已过重置时间';
   if (w.isReset) return `已过重置时间，按满额显示；下次用 ${SOURCE_TOOL[card.id]} 时更新`;
   if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内没用过' : '一周内没用过';
   return w.resetsAt ? resetText(Date.parse(w.resetsAt), now) : '';

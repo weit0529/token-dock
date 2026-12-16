@@ -53,8 +53,13 @@ describe('没有 5 小时限制的套餐', () => {
 });
 
 describe('没有 5 小时限制时周额度过了重置时间', () => {
-  it('周额度下面只写短句，不和顶部提示重复', () => {
-    const card = codex({ status: 'stale', week: { ...win(100), isReset: true } });
+  it('好久没用（顶部已有提示）时周额度下面只写短句，不和顶部提示重复', () => {
+    const card = codex({ status: 'stale', issue: 'idle', week: { ...win(100), isReset: true } });
     expect(resetLine(card, 'week', now)).toBe('已过重置时间');
+  });
+
+  it('刚用过、顶部没有提示时照旧写完整的一句', () => {
+    const card = codex({ week: { ...win(100), isReset: true } });
+    expect(resetLine(card, 'week', now)).toBe('已过重置时间，按满额显示；下次用 Codex 时更新');
   });
 });
