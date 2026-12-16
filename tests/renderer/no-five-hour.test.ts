@@ -1,7 +1,7 @@
 // 第 17 轮 17-fix-codex-pro：套餐没有 5 小时限制（Codex Pro / Pro Lite）时，界面只按一周显示（BUGFIX.md B-1 至 B-3、B-5）。
 import { describe, expect, it } from 'vitest';
 import type { ProviderCard, QuotaWindow } from '../../src/shared/contracts';
-import { noFiveHour, srText } from '../../src/renderer/src/text';
+import { noFiveHour, resetLine, srText } from '../../src/renderer/src/text';
 
 const now = Date.parse('2026-12-16T09:00:00Z');
 const win = (remainingPercent: number): QuotaWindow => ({
@@ -49,5 +49,12 @@ describe('没有 5 小时限制的套餐', () => {
   it('读取中、从没读到时不算', () => {
     expect(noFiveHour(codex({ status: 'loading' }))).toBe(false);
     expect(noFiveHour(codex({ status: 'never', week: undefined }))).toBe(false);
+  });
+});
+
+describe('没有 5 小时限制时周额度过了重置时间', () => {
+  it('周额度下面只写短句，不和顶部提示重复', () => {
+    const card = codex({ status: 'stale', week: { ...win(100), isReset: true } });
+    expect(resetLine(card, 'week', now)).toBe('已过重置时间');
   });
 });

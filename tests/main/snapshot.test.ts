@@ -64,6 +64,12 @@ describe('小条数据拼装', () => {
     expect(c).toMatchObject({ status: 'live', plan: 'Pro Lite', week: { remainingPercent: 86, isReset: false } });
   });
 
+  it('Claude 只读到一周时照旧带 fiveHour（没读到，不算没有 5 小时限制）', () => {
+    const reading = { ...quota('claude', now), fiveHour: null, week: { usedPercent: 14, resetsAt: now + H } };
+    const c = card(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading } }), metrics, backfillPercent: null }), 'claude');
+    expect(c.fiveHour).toMatchObject({ remainingPercent: null });
+  });
+
   it('会话悬停卡按速率和最后活动保留前 8 条，并保留运行总数', () => {
     function session(sessionId: string, tokensPerSecond: number, secondsAgo: number): ActiveSession {
       return {

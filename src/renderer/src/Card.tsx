@@ -23,7 +23,7 @@ function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 
       </div>
       <div className="bar"><i style={{ width: `${pct ?? 0}%`, background: barColor(card.id, low) }} /></div>
       <div className="reset">{resetLine(card, kind, now)}</div>
-      {kind === 'week' && noFiveHour(card) && <div className="reset">这个套餐没有 5 小时限制</div>}
+      {kind === 'week' && noFiveHour(card) && <div className="note">这个套餐没有 5 小时限制</div>}
     </div>
   );
 }

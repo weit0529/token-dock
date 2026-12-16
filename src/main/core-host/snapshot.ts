@@ -211,7 +211,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   return {
     ...base,
     plan: state?.plan ?? reading?.plan ?? null,
-    ...(reading?.fiveHour ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
+    ...(reading && (reading.fiveHour || id !== 'codex') ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
     ...(reading ? { week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
     ...v,
     updatedAt: iso(reading?.seenAt),
