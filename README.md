@@ -1,5 +1,7 @@
 # TokenDock
 
+简体中文 | [English](README.en.md)
+
 TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 11 与 macOS），用来看几家 AI 编程助手的用量：
 
 - Claude、GPT（Codex）、Gemini（Antigravity）各自的 5 小时额度和周额度（有的套餐只有周额度）；
