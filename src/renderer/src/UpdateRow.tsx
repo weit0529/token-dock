@@ -16,7 +16,7 @@ const pct = (done: number, total: number) => (total > 0 ? Math.min(100, Math.flo
 const sameVersion = (a: string, b: string) => a.replace(/^v/, '') === b.replace(/^v/, '');
 
 /** 说明文字：数字部分包在 .num 里（等宽，进度跳动时不抖） */
-function hintOf(s: UpdateState): React.ReactNode {
+export function hintOf(s: UpdateState): React.ReactNode {
   const target = s.targetVersion ?? '';
   switch (s.phase) {
     case 'idle':
@@ -24,7 +24,7 @@ function hintOf(s: UpdateState): React.ReactNode {
     case 'checking':
       return '正在检查 GitHub 最新版本…';
     case 'up-to-date':
-      if (!s.remoteVersion) return '已是最新版本。';
+      if (!s.remoteVersion) return '已是最新版本（GitHub 上还没有正式版）。';
       return sameVersion(s.remoteVersion, s.currentVersion) ? '已是最新版本。' : `已是最新版本（当前版本高于 GitHub 最新版 ${s.remoteVersion}）。`;
     case 'downloading': {
       const p = s.progress;
@@ -101,7 +101,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
     const row = rowRef.current;
     row?.scrollIntoView({ block: 'nearest' });
     row?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    onLive(s.message ?? '更新没有完成');
+    onLive(s.message ?? '更新未完成');
     // 只在 openedForFailure 变成 true 时做一次
   }, [s?.openedForFailure]);
 
@@ -148,7 +148,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   if (s.phase === 'downloading' && s.progress) {
     const v = pct(s.progress.receivedBytes, s.progress.totalBytes);
     bar = { value: v, text: `${v}%，已下载 ${mb(s.progress.receivedBytes)} MB，共 ${mb(s.progress.totalBytes)} MB` };
-  } else if (s.phase === 'verifying') bar = { value: 100, text: '下载完成，正在核对' };
+  } else if (s.phase === 'verifying') bar = { value: 100, text: '下载完成，正在校验' };
   else if (s.phase === 'extracting') {
     // 刚进解压还没有进度时按 0% 显示，进度条不消失再出现
     const v = s.progress ? pct(s.progress.receivedBytes, s.progress.totalBytes) : 0;
