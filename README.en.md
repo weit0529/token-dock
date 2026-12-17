@@ -8,7 +8,7 @@ TokenDock is a frosted-glass floating bar that sits along the edge of your scree
 - Today's token usage and estimated cost based on API pricing;
 - How many sessions are currently running.
 
-Click the floating bar to open a usage dashboard. All usage data is read from logs on your computer, stored locally only, and never uploaded. On its own, the app only connects to the internet for three things: checking your DeepSeek balance, updating the public pricing table, and checking GitHub for new releases and downloads when you click 「检查更新」(Check for updates). Separately, it asks your local Codex for reset cards, and invokes your local Claude Code to download the quota plugin when you click 「安装」(Install). See [Network Connections](#network-connections) for details.
+Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar to open a usage dashboard. All usage data is read from logs on your computer, stored locally only, and never uploaded. On its own, the app only connects to the internet for three things: checking your DeepSeek balance, updating the public pricing table, and checking GitHub for new releases and downloads when you click 「检查更新」(Check for updates). Separately, it asks your local Codex for reset cards, and invokes your local Claude Code to download the quota plugin when you click 「安装」(Install). See [Network Connections](#network-connections) for details.
 
 <table>
   <tr>
@@ -48,7 +48,7 @@ Click the floating bar to open a usage dashboard. All usage data is read from lo
 - **Cost**:
   - Converted to USD using LiteLLM's public pricing table, updated once daily;
   - Calculated at API rates, not your actual subscription cost.
-- **Settings**: Position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), display mode and 「靠边时自动隐藏」(Auto-hide when docked), glass opacity, visible tools and ordering, model unit prices, 「开机自动启动」(Launch at startup), and 「检查更新」(Check for updates) (Windows and Apple Silicon macOS).
+- **Settings**: Position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), 「显示方式」(Display mode) and 「靠边时自动隐藏」(Auto-hide when docked), 「玻璃透明度」(Glass transparency), 「显示工具与排序」(Visible tools and order), model unit prices (on the 「模型价格」(Model prices) tab), 「开机自动启动」(Launch at startup), and 「检查更新」(Check for updates) (Windows and Apple Silicon macOS).
 
 ## Installation
 
@@ -188,9 +188,9 @@ Best for building it yourself or modifying the code. Requires [Git](https://git-
 
 - **Open the dashboard**: Click the chart button on the floating bar, or right-click the floating bar / tray icon → 「打开仪表盘」(Open Dashboard).
 - **Move the floating bar**: Press and drag anywhere on the floating bar (including on buttons)—short clicks on buttons work normally and releasing a drag will not trigger a click. Dragging near a screen edge previews the snapped shape and snaps on release; dropping in the middle of the screen leaves it floating there. If it is off-center along an edge, click 「居中对齐」(Center align) next to 「位置」(Position) in Settings, or from the floating bar right-click menu or tray / menu bar menu, to center it on the current edge; when floating freely, click 「回边居中」(Snap to edge center) to snap back to the center of an edge. When 「停靠屏幕边缘」(Dock to screen edge) is selected, dragging is disabled and the center button is not shown.
-- **Settings**: On Windows, single-click the tray icon; on macOS, choose 「设置…」(Settings…) from the menu bar icon menu; or right-click the floating bar → 「设置…」(Settings…). Here you can adjust position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), display mode and 「靠边时自动隐藏」(Auto-hide when docked), opacity, visible tools and ordering, model unit prices, and 「开机自动启动」(Launch at startup).
+- **Settings**: On Windows, single-click the tray icon; on macOS, choose 「设置…」(Settings…) from the menu bar icon menu; or right-click the floating bar → 「设置…」(Settings…). Here you can adjust position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), 「显示方式」(Display mode) and 「靠边时自动隐藏」(Auto-hide when docked), 「玻璃透明度」(Glass transparency), 「显示工具与排序」(Visible tools and order), model unit prices (on the 「模型价格」(Model prices) tab), and 「开机自动启动」(Launch at startup).
 - **Claude Quota Plugin** (needed if you use Claude Code): Click 「安装」(Install) on the 「Claude 额度插件」(Claude quota plugin) row in Settings, then receive one reply in a new Claude Code session to start seeing Claude's 5-hour and weekly quotas. See [Claude Quota Plugin](#claude-quota-plugin) below for what it does, other installation methods, version requirements, and uninstalling.
-- **DeepSeek balance** (optional): On Windows, search the Start Menu for "Edit environment variables for your account" and add a user variable `DEEPSEEK_API_KEY`; on macOS, save your key to `~/.token-dock/deepseek.key` and run `chmod 600 ~/.token-dock/deepseek.key` (or set the environment variable `DEEPSEEK_API_KEY`). After saving, click the refresh button on the floating bar—no restart of TokenDock required. If you do not use DeepSeek, you can hide it in Settings.
+- **DeepSeek balance** (optional): On Windows, search the Start Menu for "Edit environment variables for your account" and add a user variable `DEEPSEEK_API_KEY`; on macOS, save your key to `~/.token-dock/deepseek.key` and run `chmod 600 ~/.token-dock/deepseek.key` (or set the environment variable `DEEPSEEK_API_KEY`). After saving, click the 「立即刷新」(Refresh now) button on the floating bar—no restart of TokenDock required. If you do not use DeepSeek, you can hide it in Settings.
 - **Quit**: Right-click the floating bar or the tray icon (it may be tucked under `^` at the bottom-right of the taskbar) → 「退出 TokenDock」(Quit TokenDock).
 
 ### Claude Quota Plugin
