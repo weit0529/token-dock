@@ -44,6 +44,24 @@ export function hintOf(s: UpdateState): React.ReactNode {
   }
 }
 
+/** 进度条：下载、校验、解压时显示，text 给读屏（aria-valuetext） */
+export function barOf(s: UpdateState): { value: number; text: string } | null {
+  if (s.phase === 'downloading' && s.progress) {
+    const v = pct(s.progress.receivedBytes, s.progress.totalBytes);
+    return { value: v, text: `${v}%，已下载 ${mb(s.progress.receivedBytes)} MB，共 ${mb(s.progress.totalBytes)} MB` };
+  }
+  if (s.phase === 'verifying') return { value: 100, text: '下载完成，正在校验' };
+  if (s.phase === 'extracting') {
+    // 刚进解压还没有进度时按 0% 显示，进度条不消失再出现
+    const v = s.progress ? pct(s.progress.receivedBytes, s.progress.totalBytes) : 0;
+    return { value: v, text: `解压 ${v}%` };
+  }
+  return null;
+}
+
+/** 更新失败时念的话：主进程给了原因就念原因，没有才用兜底 */
+export const failureText = (s: Pick<UpdateState, 'message'>): string => s.message ?? '更新未完成';
+
 /** 切进这个阶段时读屏念一次的话（说明文字本身不挂 aria-live，下载进度不会被反复念） */
 function announceOf(s: UpdateState): string {
   switch (s.phase) {
@@ -54,7 +72,7 @@ function announceOf(s: UpdateState): string {
     case 'extracting': return '正在解压';
     case 'applying': return '正在重启以应用新版本';
     case 'cancelled': return '已取消更新';
-    case 'error': return s.message ?? '更新未完成';
+    case 'error': return failureText(s);
     default: return '';
   }
 }
@@ -101,7 +119,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
     const row = rowRef.current;
     row?.scrollIntoView({ block: 'nearest' });
     row?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    onLive(s.message ?? '更新未完成');
+    onLive(failureText(s));
     // 只在 openedForFailure 变成 true 时做一次
   }, [s?.openedForFailure]);
 
@@ -144,16 +162,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   const more = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
   const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
 
-  let bar: { value: number; text: string } | null = null;
-  if (s.phase === 'downloading' && s.progress) {
-    const v = pct(s.progress.receivedBytes, s.progress.totalBytes);
-    bar = { value: v, text: `${v}%，已下载 ${mb(s.progress.receivedBytes)} MB，共 ${mb(s.progress.totalBytes)} MB` };
-  } else if (s.phase === 'verifying') bar = { value: 100, text: '下载完成，正在校验' };
-  else if (s.phase === 'extracting') {
-    // 刚进解压还没有进度时按 0% 显示，进度条不消失再出现
-    const v = s.progress ? pct(s.progress.receivedBytes, s.progress.totalBytes) : 0;
-    bar = { value: v, text: `解压 ${v}%` };
-  }
+  const bar = barOf(s);
 
   return (
     <section className="upd" ref={rowRef}>
