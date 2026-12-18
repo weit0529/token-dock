@@ -1,7 +1,7 @@
 // 仪表盘 · 百分比（R-040、R-041）：圆环 + 列表，按工具 / 按模型、token / 费用、1 天至全部。
 // 设计定稿 design/21-dashboard-share/draft-2（取舍 decisions-1.md）；颜色和三个页签一致（R-042）。
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { CircleAlert, RefreshCw } from 'lucide-react';
 import type { ModelTier, ShareData, ShareItem, ShareRange, TrendGroupBy } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
@@ -28,9 +28,11 @@ function Empty({ title, text, btn, onClick }: { title: string; text: string; btn
   );
 }
 
-export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRetry, onOpenPricing }: {
+export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNote, onRetry, onOpenPricing }: {
   /** 最近一次拿到的数据；和 query.range 不一致时当作还在读。 */
   data: ShareData | null;
+  /** 这份数据是什么时候读到的（刷新失败时告诉用户；审查第 2 轮第 2 条）。 */
+  dataAt: number | null;
   state: 'loading' | 'ready' | 'error';
   query: ShareQuery;
   onQuery: (q: ShareQuery) => void;
@@ -54,7 +56,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     if (!current) return null;
     const val = (x: ShareItem) => (metric === 'tokens' ? x.tokens : x.costUsd ?? 0);
     const all = groupBy === 'tool' ? current.byTool : current.byModel;
-    // 费用口径下没单价的、单价为 0 的不画进圆环和列表（第 8 节默认做法），表头就地说明
+    // 费用口径下没单价的、这段时间费用为 0 的不画进圆环和列表（第 8 节默认做法），表头就地说明
     const items = all.filter((x) => (metric === 'tokens' ? x.tokens > 0 : x.costUsd !== null && x.costUsd > 0));
     const total = items.reduce((s, x) => s + val(x), 0);
     const groups = groupByFamily(items, groupBy, tiers, val);
@@ -69,12 +71,16 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
   const shownKey = useRef('');
   useEffect(() => {
     const t = lastTip.current;
-    if (shownKey.current === viewKey && hot !== null && t && t.i === hot) tipFor(t.i, t.at, t.out, t.src);
+    if (shownKey.current !== viewKey || hot === null || !ordered[hot]) return;
+    if (t && t.i === hot) tipFor(t.i, t.at, t.out, t.src);
+    // 键盘选中的段：读屏文字也换成新数字（审查第 2 轮第 7 条）
+    if (live) setLive(label(ordered[hot]));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { shownKey.current = viewKey; setHot(null); onTip(null); lastTip.current = null; }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { shownKey.current = viewKey; setHot(null); setLive(''); onTip(null); lastTip.current = null; }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function change(next: ShareQuery) {
     setHot(null);
+    setLive('');
     onTip(null);
     onQuery(next);
   }
@@ -108,11 +114,15 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     } else if (current.totalCost.unknownTokens >= current.totalTokens) {
       empty = <Empty title="这段时间算不出费用" text="这段时间的用量都没有记录模型名称，查不到单价。" btn="切回按 token 查看" onClick={toTokens} />;
     } else if (current.totalCost.unknownTokens > 0) {
-      // 单价为 0 的和没记模型名的混在一起（审查第 1 轮第 7 条）
-      empty = <Empty title="这段时间没有费用" text={`用到的模型单价都是 0，另有 ${formatTokens(current.totalCost.unknownTokens)} token 没有记录模型名称，没有可以算占比的费用。`} btn="切回按 token 查看" onClick={toTokens} />;
+      // 费用为 0 的和没记模型名的混在一起（审查第 1 轮第 7 条）；查询只证明费用为 0，不写成「单价都是 0」（审查第 2 轮第 5 条）
+      empty = <Empty title="这段时间没有费用" text={`这段时间的费用为 0，另有 ${formatTokens(current.totalCost.unknownTokens)} token 没有记录模型名称，没有可以算占比的费用。`} btn="切回按 token 查看" onClick={toTokens} />;
     } else {
-      empty = <Empty title="这段时间没有费用" text="用到的模型单价都是 0，没有可以算占比的费用。" btn="切回按 token 查看" onClick={toTokens} />;
+      empty = <Empty title="这段时间没有费用" text="这段时间的费用为 0，没有可以算占比的费用。" btn="切回按 token 查看" onClick={toTokens} />;
     }
+  }
+  // 这一页刷新失败：手上的空态可能已经过时，改显示出错和重新读取（审查第 2 轮第 2 条）
+  if (empty && state === 'error') {
+    return <>{bar}<Empty title="无法获取统计数据" text="后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。" btn="重新读取" onClick={onRetry} /></>;
   }
   // 空态不放左下角「费用为估算」（照定稿；判卷第 2 节）
   if (empty) return <>{bar}{empty}</>;
@@ -160,6 +170,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
   }
   function clear() {
     setHot(null);
+    setLive('');
     onTip(null);
   }
   function scrollRow(i: number) {
@@ -207,16 +218,23 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
   }
 
   const leftNote = metric === 'cost' && groupBy === 'model'
-    ? [view.left.unpriced ? `另有 ${view.left.unpriced} 个没单价未计入` : '', view.left.free ? `${view.left.free} 个单价为 0 未计入` : ''].filter(Boolean).join('，')
+    ? [view.left.unpriced ? `另有 ${view.left.unpriced} 个没单价未计入` : '', view.left.free ? `${view.left.free} 个费用为 0 未计入` : ''].filter(Boolean).join('，')
     : '';
   const head = groupBy === 'model' ? `共 ${ordered.length} 个模型${leftNote ? ` · ${leftNote}` : ''}` : '';
   const from = localDay(current.from);
+  const at = dataAt === null ? null : new Date(dataAt);
+  const staleNote = state === 'error' && (
+    <div className="dnote" role="status"><CircleAlert className="icon" aria-hidden="true" />
+      <span><b>这一页刷新失败</b>　下面是{at ? ` ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} ` : '上次'}读到的数据。<button className="linkbtn" onClick={onRetry}>重新读取</button></span>
+    </div>
+  );
   const rangeLine = range === '1d' ? '今天 00:00 至今'
     : `${from.getFullYear() !== new Date().getFullYear() ? `${from.getFullYear()}年` : ''}${md(current.from)}至今`;
 
   return (
     <>
       {bar}
+      {staleNote}
       <div className="share">
         <div className="donut">
           <svg ref={ringRef} width={C * 2} height={C * 2} viewBox={`0 0 ${C * 2} ${C * 2}`} tabIndex={0} role="listbox"

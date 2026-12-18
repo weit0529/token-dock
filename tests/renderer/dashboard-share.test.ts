@@ -181,6 +181,19 @@ describe('圆环几何（加严）', () => {
     const span = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     expect(span(pts[0]!, pts[1]!)).toBeCloseTo(256, 0);
     expect(span(pts[3]!, pts[4]!)).toBeCloseTo(192, 0);
+    // 每圈两段弧同一个转向，接成整圆；第二段反过来就是沿原路折返的零面积（审查第 2 轮第 8 条）
+    const sweeps = [...arcPath(136, 136, 128, 96, { a0: 0, a1: Math.PI * 2 }, 1.5, true).matchAll(/A(\d+) \d+ 0 1 ([01])/g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(sweeps).toEqual(['128:1', '128:1', '96:0', '96:0']);
+  });
+
+  it('269 段（1 段大、268 段各 1 token）：每段扣掉缝后内外圈都还有长度（审查第 2 轮第 6 条）', () => {
+    const arcs = donutAngles([1_000_000, ...Array.from({ length: 268 }, () => 1)]);
+    for (const arc of arcs) {
+      const [o0, o1, i1, i0] = points(arcPath(136, 136, 128, 96, arc, 1.5));
+      expect(Math.hypot(o1![0] - o0![0], o1![1] - o0![1])).toBeGreaterThan(0.05);
+      expect(Math.hypot(i1![0] - i0![0], i1![1] - i0![1])).toBeGreaterThan(0.05);
+    }
+    expect(arcs[0]!.a1 - arcs[0]!.a0).toBeLessThan(Math.PI * 1.1);
   });
 });
 
@@ -215,6 +228,12 @@ describe('分级配色和归家（加严）', () => {
 
   it('家小计不算 0 用量的项：同家只有没单价的有用量时仍是「没单价」', () => {
     expect(familyCost([{ costUsd: null, tokens: 42 }, { costUsd: 0, tokens: 0 }])).toBeNull();
+  });
+
+  it('整家只有 0 用量的项：家小计和按工具一样是 $0（审查第 2 轮第 4 条）', () => {
+    expect(familyCost([{ costUsd: 0, tokens: 0 }])).toBe(0);
+    expect(familyCost([{ costUsd: 0, tokens: 0 }, { costUsd: null, tokens: 0 }])).toBe(0);
+    expect(familyCost([{ costUsd: null, tokens: 0 }])).toBeNull();
   });
 });
 

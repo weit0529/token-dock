@@ -41,6 +41,7 @@ const f = (n: number) => n.toFixed(2);
 
 /**
  * 一段环的路径。gap 是缝宽（像素），内外圈缝宽一样；single = 只有 1 项，画整圈、不留缝（用 evenodd 挖空）。
+ * 段很窄时缝宽不超过这段内弧长的一半，有用量的段总留得下面积（几百段时；审查第 2 轮第 6 条）。
  */
 export function arcPath(cx: number, cy: number, R: number, r: number, arc: Arc, gap: number, single = false): string {
   if (single) {
@@ -48,7 +49,8 @@ export function arcPath(cx: number, cy: number, R: number, r: number, arc: Arc, 
       + `M${f(cx)} ${f(cy - r)}A${r} ${r} 0 1 0 ${f(cx)} ${f(cy + r)}A${r} ${r} 0 1 0 ${f(cx)} ${f(cy - r)}Z`;
   }
   const pt = (rad: number, ang: number) => [cx + rad * Math.sin(ang), cy - rad * Math.cos(ang)] as const;
-  const po = gap / 2 / R, pi = gap / 2 / r;
+  const g = Math.min(gap, ((arc.a1 - arc.a0) * r) / 2);
+  const po = g / 2 / R, pi = g / 2 / r;
   const o0 = arc.a0 + po, o1 = Math.max(o0, arc.a1 - po);
   const i0 = arc.a0 + pi, i1 = Math.max(i0, arc.a1 - pi);
   const [x1, y1] = pt(R, o0), [x2, y2] = pt(R, o1), [x3, y3] = pt(r, i1), [x4, y4] = pt(r, i0);

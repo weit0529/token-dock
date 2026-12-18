@@ -44,10 +44,14 @@ export function groupByFamily<T extends { id: string; tool: UsageToolId; tokens:
   return groups;
 }
 
-/** 一家的费用：只加有单价的；全都没单价时为 null（和按工具、总计同一个口径）。这段时间 0 用量的项不算（不让它的 $0 盖掉「没单价」；审查第 1 轮第 4 条）。 */
+/**
+ * 一家的费用：只加有单价的；全都没单价时为 null（和按工具、总计同一个口径）。这段时间 0 用量的项不算（不让它的 $0 盖掉「没单价」；审查第 1 轮第 4 条）；
+ * 整家都是 0 用量时照常加（和按工具一样是 $0.00；审查第 2 轮第 4 条）。
+ */
 export function familyCost(items: ReadonlyArray<{ costUsd: number | null; tokens?: number }>): number | null {
+  const used = items.some((x) => x.tokens !== 0);
   let sum: number | null = null;
-  for (const x of items) if (x.costUsd !== null && x.tokens !== 0) sum = (sum ?? 0) + x.costUsd;
+  for (const x of items) if (x.costUsd !== null && (!used || x.tokens !== 0)) sum = (sum ?? 0) + x.costUsd;
   return sum;
 }
 

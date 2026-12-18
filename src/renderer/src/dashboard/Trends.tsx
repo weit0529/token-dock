@@ -95,12 +95,24 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
   const aria = `${RANGE_NAMES[query.range]}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
   const hovered = isLine && hoverIdx !== null ? items[hoverIdx] : undefined;
 
+  /** 鼠标停在哪一桶：数据刷新、重新定价后用新数字和新颜色重出提示条（审查第 2 轮第 3 条） */
+  const lastTip = useRef<{ start: string; at: { clientX: number; clientY: number } } | null>(null);
+  useEffect(() => {
+    const t = lastTip.current;
+    if (!t) return;
+    const i = items.findIndex((b) => b.start === t.start);
+    if (i < 0) clearHover();
+    else showBucketTip(items[i]!, i, t.at);
+  }, [items, series, colors, bucketTotals]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function clearHover() {
+    lastTip.current = null;
     setHoverIdx(null);
     onTip(null);
   }
 
-  function showBucketTip(b: TrendBar, i: number, e: React.MouseEvent<SVGRectElement>) {
+  function showBucketTip(b: TrendBar, i: number, e: { clientX: number; clientY: number }) {
+    lastTip.current = { start: b.start, at: { clientX: e.clientX, clientY: e.clientY } };
     if (isLine) setHoverIdx(i);
     const { tokens, cost } = bucketTotals[i]!;
     const rows = series.map((s) => ({ s, tokens: tokensFor(b, s.id) }))
@@ -221,10 +233,11 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
     return ordered.filter((s) => ids.has(s.id));
   }, [ordered, defaultSeries, selected]);
 
+  // 颜色固定：只看级别表，筛选、换时间范围都不变（R-042）。记住结果：图表据它判断要不要重出提示条
+  const colors = useMemo(() => Object.fromEntries(data.series.map((s) => [s.id, itemColor(s, data.query.groupBy, tiers)])), [data.series, data.query.groupBy, tiers]);
+
   if (!active) return null;
 
-  // 颜色固定：只看级别表，筛选、换时间范围都不变（R-042）
-  const colors = Object.fromEntries(data.series.map((s) => [s.id, itemColor(s, data.query.groupBy, tiers)]));
   const rangeTokens = data.series.reduce((sum, s) => sum + s.tokens, 0);
   const visibleIds = new Set(visibleSeries.map((s) => s.id));
 

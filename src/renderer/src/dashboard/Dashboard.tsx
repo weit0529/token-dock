@@ -64,6 +64,9 @@ export function Dashboard() {
   const [trendsFailed, setTrendsFailed] = useState(false);
   const [share, setShare] = useState<ShareData | null>(null);
   const [shareState, setShareState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [shareAt, setShareAt] = useState<number | null>(null);
+  /** 概览这次刷新没读到（手上留着上次的）：概览页标出来（审查第 2 轮第 1 条） */
+  const [overviewFailed, setOverviewFailed] = useState(false);
   const [load, setLoad] = useState<Load>('loading');
   const [showSpinner, setShowSpinner] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -88,11 +91,15 @@ export function Dashboard() {
       if (mine !== seq.current.overview) return true;
       hasOverview.current = true;
       setOverview(o);
+      setOverviewFailed(false);
       setLoad('ready');
       setUpdatedAt(Date.now());
       return true;
     } catch {
-      if (mine === seq.current.overview && !hasOverview.current) setLoad('error');
+      if (mine === seq.current.overview) {
+        if (!hasOverview.current) setLoad('error');
+        else setOverviewFailed(true);
+      }
       return false;
     }
   }, []);
@@ -113,7 +120,7 @@ export function Dashboard() {
     setShareState('loading');
     try {
       const sh = await api.getShare(range);
-      if (mine === seq.current.share) { setShare(sh); setShareState('ready'); }
+      if (mine === seq.current.share) { setShare(sh); setShareAt(Date.now()); setShareState('ready'); }
       return true;
     } catch {
       if (mine === seq.current.share) {
@@ -252,7 +259,9 @@ export function Dashboard() {
     return () => observer.disconnect();
   }, [reportMinHeight]);
 
-  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0;
+  // 概览上次读到的是空库、之后刷新失败，而趋势或百分比已经读到用量：不算全局空态（审查第 2 轮第 1 条）
+  const othersUsed = (trends?.series.some((s) => s.tokens > 0) ?? false) || (share?.totalTokens ?? 0) > 0;
+  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0 && !othersUsed;
   // 概览第一次就没取到、但趋势或百分比取到了：照常显示页签，出错只放在概览页里（三路独立；审查第 1 轮第 3 条）
   const partial = load === 'error' && (trends !== null || share !== null);
   const bare = (load !== 'ready' && !partial) || empty;
@@ -296,6 +305,11 @@ export function Dashboard() {
     body = (
       <>
         {banner}
+        {tab === 'overview' && overview && overviewFailed && (
+          <div className="dnote" role="status"><CircleAlert className="icon" aria-hidden="true" />
+            <span><b>概览刷新失败</b>　下面是上次读到的数据。<button className="linkbtn" onClick={() => void fetchOverview()}>重新读取</button></span>
+          </div>
+        )}
         {tab === 'overview' && overview && <Overview data={overview} onTip={onTip} feeNote={feeNote} />}
         {tab === 'overview' && !overview && (
           <div className="dempty" role="alert">
@@ -310,7 +324,7 @@ export function Dashboard() {
         {tab === 'trends' && !trends && (trendsFailed
           ? <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={() => void fetchTrends(query)}>重新读取</button></div>
           : <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>)}
-        {tab === 'share' && <Share data={share} state={shareState} query={shareQuery} onQuery={setShareQuery} tiers={tiers} onTip={onTip} feeNote={feeNote}
+        {tab === 'share' && <Share data={share} dataAt={shareAt} state={shareState} query={shareQuery} onQuery={setShareQuery} tiers={tiers} onTip={onTip} feeNote={feeNote}
           onRetry={() => void fetchShare(shareQuery.range)} onOpenPricing={() => api.openSettings('pricing')} />}
       </>
     );
