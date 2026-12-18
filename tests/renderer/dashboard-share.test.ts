@@ -177,6 +177,10 @@ describe('圆环几何（加严）', () => {
     const pts = points(arcPath(136, 136, 128, 96, { a0: 0, a1: Math.PI * 2 }, 1.5, true));
     expect(pts.slice(0, 3).map((p) => Math.round(dist(p)))).toEqual([128, 128, 128]);
     expect(pts.slice(3).map((p) => Math.round(dist(p)))).toEqual([96, 96, 96]);
+    // 每圈的两段弧是对径的：起点和半圈点相距一条直径（四段零长度弧挤在同一点时过不了；第 4 次判卷）
+    const span = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    expect(span(pts[0]!, pts[1]!)).toBeCloseTo(256, 0);
+    expect(span(pts[3]!, pts[4]!)).toBeCloseTo(192, 0);
   });
 });
 
