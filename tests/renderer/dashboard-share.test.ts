@@ -1,7 +1,7 @@
 // 第 21 轮：按模型配色、按家成块、圆环几何（R-039、R-041、R-042）。
 import { describe, expect, it } from 'vitest';
 import { ladderColor, modelColor, itemColor, TOOL_COLORS } from '../../src/renderer/src/dashboard/palette';
-import { groupByFamily, familyCost, topByTokens } from '../../src/renderer/src/dashboard/grouping';
+import { groupByFamily, familyCost, topByTokens, tierOf } from '../../src/renderer/src/dashboard/grouping';
 import { donutAngles, arcPath, arcOutside, pctText } from '../../src/renderer/src/dashboard/donut';
 
 const lightness = (c: string) => Number(/oklch\(([\d.]+)/.exec(c)![1]);
@@ -120,3 +120,97 @@ describe('圆环几何', () => {
     expect(pctText(12.345)).toBe('12.3%');
   });
 });
+
+// 审查第 1 轮第 2、4、6、11 条：让测试真能守住圆环面积、分级配色和归家
+const DEG = Math.PI / 180;
+const spansOf = (values: number[]) => donutAngles(values).map((a) => a.a1 - a.a0);
+/** 路径里的点（M、A 终点、L） */
+function points(d: string): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const m of d.matchAll(/([MLA])([^MLAZ]*)/g)) {
+    const n = m[2]!.trim().split(/[ ,]+/).map(Number);
+    out.push([n[n.length - 2]!, n[n.length - 1]!]);
+  }
+  return out;
+}
+const dist = (p: [number, number], c = 136) => Math.hypot(p[0] - c, p[1] - c);
+
+describe('圆环几何（加严）', () => {
+  it('[99304, 695, 1]：中间段不会被压到比最小角还窄，原来大的仍然大', () => {
+    const [a, b, c] = spansOf([99304, 695, 1]);
+    expect(c!).toBeCloseTo(2.5 * DEG);
+    expect(b!).toBeGreaterThanOrEqual(2.5 * DEG - 1e-12);
+    expect(a!).toBeGreaterThan(b!);
+  });
+
+  it.each([3, 21, 144])('%i 段（最后一段极小）：每段都有面积、不低于保底角，合计一整圈', (n) => {
+    const values = [...Array.from({ length: n - 1 }, () => 100), 1];
+    const spans = spansOf(values);
+    const floor = Math.min(2.5 * DEG, (Math.PI * 2) / n / 2);
+    for (const s of spans) expect(s).toBeGreaterThanOrEqual(floor - 1e-9);
+    expect(spans.reduce((x, y) => x + y, 0)).toBeCloseTo(Math.PI * 2);
+    // 144 段时最小的一段扣掉 1.5px 缝后内外圈都还有长度
+    const arcs = donutAngles(values);
+    const last = arcs[arcs.length - 1]!;
+    const [o0, o1, i1, i0] = points(arcPath(136, 136, 128, 96, last, 1.5));
+    expect(Math.hypot(o1![0] - o0![0], o1![1] - o0![1])).toBeGreaterThan(0.1);
+    expect(Math.hypot(i1![0] - i0![0], i1![1] - i0![1])).toBeGreaterThan(0.1);
+  });
+
+  it('多段的路径：外圈两点在 R、内圈两点在 r，按顺时针从起角走到止角', () => {
+    const arcs = donutAngles([3, 1]);
+    for (const arc of arcs) {
+      const [o0, o1, i1, i0] = points(arcPath(136, 136, 128, 96, arc, 1.5));
+      expect(dist(o0!)).toBeCloseTo(128, 1);
+      expect(dist(o1!)).toBeCloseTo(128, 1);
+      expect(dist(i1!)).toBeCloseTo(96, 1);
+      expect(dist(i0!)).toBeCloseTo(96, 1);
+    }
+    // 第 1 段（3/4 圈）从 12 点右侧出发、终点在 9 点附近：大弧标记为 1
+    expect(arcPath(136, 136, 128, 96, arcs[0]!, 1.5)).toMatch(/A128 128 0 1 1/);
+    const [s0] = points(arcPath(136, 136, 128, 96, arcs[0]!, 1.5));
+    expect(s0![0]).toBeGreaterThan(136);
+    expect(s0![1]).toBeLessThan(136 - 127);
+  });
+
+  it('只有 1 项：外圈半径 R、内圈半径 r，两圈都是整圆', () => {
+    const pts = points(arcPath(136, 136, 128, 96, { a0: 0, a1: Math.PI * 2 }, 1.5, true));
+    expect(pts.slice(0, 3).map((p) => Math.round(dist(p)))).toEqual([128, 128, 128]);
+    expect(pts.slice(3).map((p) => Math.round(dist(p)))).toEqual([96, 96, 96]);
+  });
+});
+
+describe('分级配色和归家（加严）', () => {
+  const tiers = {
+    fable: { tool: 'claude' as const, rank: 0, count: 3, priced: true, pos: 0, steps: 2 },
+    sonnet: { tool: 'claude' as const, rank: 1, count: 3, priced: true, pos: 0.5, steps: 2 },
+    haiku: { tool: 'claude' as const, rank: 2, count: 3, priced: false, pos: 1, steps: 2 },
+  };
+
+  it('itemColor 按级别表算：级别越低越浅，和品牌色不同；没单价的偏灰', () => {
+    const c = (id: string) => itemColor({ id, tool: 'claude' }, 'model', tiers);
+    expect(lightness(c('fable'))).toBeLessThan(lightness(c('sonnet')));
+    expect(lightness(c('sonnet'))).toBeLessThan(lightness(c('haiku')));
+    expect(c('fable')).not.toBe(TOOL_COLORS.claude);
+    expect(chroma(c('haiku'))).toBeLessThan(chroma(c('sonnet')) * 0.6);
+  });
+
+  it('归家以级别表的厂商为准，即使这一项自己写的是别家', () => {
+    const groups = groupByFamily([{ id: 'sonnet', tool: 'other' as const, tokens: 5 }, { id: 'x', tool: 'other' as const, tokens: 1 }], 'model', tiers, (x) => x.tokens);
+    expect(groups.find((g) => g.tool === 'claude')!.items.map((x) => x.id)).toEqual(['sonnet']);
+    expect(groups.find((g) => g.tool === 'other')!.items.map((x) => x.id)).toEqual(['x']);
+  });
+
+  it('模型名叫 constructor、toString 时不取到原型上的东西（经过序列化的级别表）', () => {
+    const t = structuredClone(tiers) as Record<string, (typeof tiers)['fable']>;
+    expect(tierOf(t, 'constructor')).toBeUndefined();
+    expect(tierOf(t, 'toString')).toBeUndefined();
+    expect(() => itemColor({ id: 'constructor', tool: 'codex' }, 'model', t)).not.toThrow();
+    expect(() => groupByFamily([{ id: 'constructor', tool: 'codex' as const, tokens: 1 }], 'model', t, (x) => x.tokens)).not.toThrow();
+  });
+
+  it('家小计不算 0 用量的项：同家只有没单价的有用量时仍是「没单价」', () => {
+    expect(familyCost([{ costUsd: null, tokens: 42 }, { costUsd: 0, tokens: 0 }])).toBeNull();
+  });
+});
+

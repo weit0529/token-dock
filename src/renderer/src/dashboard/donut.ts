@@ -5,22 +5,22 @@ const TAU = Math.PI * 2;
 export interface Arc { a0: number; a1: number }
 
 /**
- * 每段的起止角（弧度，0 = 12 点，顺时针为正）。小于 minDeg 度的段抬到 minDeg，差额从其他段按比例让出。
+ * 每段的起止角（弧度，0 = 12 点，顺时针为正）。有用量但小于保底角的段抬到保底角，差额从其他段「超出保底角的部分」按比例让出，
+ * 所以让完以后谁都不低于保底角、原来大的仍然大（审查第 1 轮第 6 条）。保底角是 minDeg，段多时缩到平均角的一半，保证每段都有面积。
  * 合计为 0 或没有项时返回空数组。
  */
 export function donutAngles(values: readonly number[], minDeg = 2.5): Arc[] {
   const total = values.reduce((s, v) => s + Math.max(0, v), 0);
   if (!(total > 0)) return [];
-  const min = (minDeg / 360) * TAU;
+  const n = values.filter((v) => v > 0).length;
+  const min = Math.min((minDeg / 360) * TAU, TAU / n / 2);
   let spans = values.map((v) => (Math.max(0, v) / total) * TAU);
-  // 段太多时最小角度放不下，就不抬
-  if (min * values.length < TAU) {
-    const small = spans.map((s) => s < min);
-    const need = spans.reduce((s, x, i) => s + (small[i] ? min - x : 0), 0);
-    if (need > 0) {
-      const bigSum = spans.reduce((s, x, i) => s + (small[i] ? 0 : x), 0);
-      spans = spans.map((s, i) => (small[i] ? min : s - (need * s) / bigSum));
-    }
+  const small = spans.map((s) => s > 0 && s < min);
+  const need = spans.reduce((s, x, i) => s + (small[i] ? min - x : 0), 0);
+  if (need > 0) {
+    // 余量合计 ≥ 一整圈 − n × 保底角 ≥ 半圈 > need，一次就够
+    const excess = spans.reduce((s, x, i) => s + (small[i] || x <= 0 ? 0 : x - min), 0);
+    spans = spans.map((s, i) => (small[i] ? min : s <= 0 ? 0 : s - (need * (s - min)) / excess));
   }
   let a = 0;
   return spans.map((s) => {

@@ -9,6 +9,7 @@ import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
 import { Trends } from './Trends';
+import { tierOf } from './grouping';
 import { Share, type ShareQuery } from './Share';
 import type { ShowTip, Tip } from './shared';
 import './dashboard.css';
@@ -43,6 +44,12 @@ function Grips() {
       ))}
     </>
   );
+}
+
+/** 本机今天的日期 YYYY-MM-DD（和 getShare 的 from 同一写法）。 */
+function localDay(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export function Dashboard() {
@@ -109,7 +116,11 @@ export function Dashboard() {
       if (mine === seq.current.share) { setShare(sh); setShareState('ready'); }
       return true;
     } catch {
-      if (mine === seq.current.share) setShareState('error');
+      if (mine === seq.current.share) {
+        setShareState('error');
+        // 跨过午夜后刷新失败：手上的「1 天」是昨天的，不能再写成「今天 00:00 至今」，丢掉改显示出错（审查第 1 轮第 1 条）
+        setShare((old) => (old && old.range === '1d' && old.from !== localDay() ? null : old));
+      }
       return false;
     }
   }, []);
@@ -141,16 +152,16 @@ export function Dashboard() {
 
   // 趋势、百分比里出现级别表没有的新模型：补发一次概览拿新的级别表；同一组缺的最多补一次，还缺就先用本家最浅色
   const tiers = overview?.modelTiers ?? NO_TIERS;
-  const askedMissing = useRef('');
+  // 补查过的模型记下来，同一个模型只补一次；这段时间 0 用量的不算缺（级别表本来就只收有用量的；审查第 1 轮第 4 条）
+  const askedMissing = useRef(new Set<string>());
   useEffect(() => {
     if (!overview) return;
-    const missing = new Set<string>();
-    if (trends?.query.groupBy === 'model') for (const s of trends.series) if (!tiers[s.id]) missing.add(s.id);
-    if (share) for (const m of share.byModel) if (!tiers[m.id]) missing.add(m.id);
-    if (!missing.size) return;
-    const key = [...missing].sort().join('|');
-    if (askedMissing.current === key) return;
-    askedMissing.current = key;
+    const missing: string[] = [];
+    const check = (id: string, tokens: number) => { if (tokens > 0 && !tierOf(tiers, id) && !askedMissing.current.has(id)) missing.push(id); };
+    if (trends?.query.groupBy === 'model') for (const s of trends.series) check(s.id, s.tokens);
+    if (share) for (const m of share.byModel) check(m.id, m.tokens);
+    if (!missing.length) return;
+    for (const id of missing) askedMissing.current.add(id);
     void fetchOverview();
   }, [overview, trends, share, tiers, fetchOverview]);
 
@@ -242,7 +253,9 @@ export function Dashboard() {
   }, [reportMinHeight]);
 
   const empty = load === 'ready' && overview !== null && overview.totalTokens === 0;
-  const bare = load !== 'ready' || empty;
+  // 概览第一次就没取到、但趋势或百分比取到了：照常显示页签，出错只放在概览页里（三路独立；审查第 1 轮第 3 条）
+  const partial = load === 'error' && (trends !== null || share !== null);
+  const bare = (load !== 'ready' && !partial) || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
   const feeNote = (unpriced: string[], unknownTokens: number, extra = '') => footEl && createPortal(
     // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置填写单价」
@@ -265,7 +278,7 @@ export function Dashboard() {
   let body: React.ReactNode;
   if (load === 'loading') {
     body = showSpinner ? <div className="dempty" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取统计数据…</span></div> : null;
-  } else if (load === 'error') {
+  } else if (load === 'error' && !partial) {
     body = (
       <div className="dempty" role="alert">
         <CircleAlert className="icon" aria-hidden="true" />
@@ -284,6 +297,14 @@ export function Dashboard() {
       <>
         {banner}
         {tab === 'overview' && overview && <Overview data={overview} onTip={onTip} feeNote={feeNote} />}
+        {tab === 'overview' && !overview && (
+          <div className="dempty" role="alert">
+            <CircleAlert className="icon" aria-hidden="true" />
+            <b>无法获取统计数据</b>
+            <span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span>
+            <button className="btn" onClick={() => void fetchOverview()}>重新读取</button>
+          </div>
+        )}
         {trends && <Trends active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote}
           failed={trendsFailed} onRetry={() => void fetchTrends(query)} />}
         {tab === 'trends' && !trends && (trendsFailed

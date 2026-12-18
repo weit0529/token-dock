@@ -1,5 +1,6 @@
 // 按模型的配色（R-042）：每家一个色系，按级别由深到浅；三个页签同一模型同一颜色。
 // 取值见 DESIGN.md 第 1 节「仪表盘图表配色」，算法照设计定稿 design/21-dashboard-share/draft-2/palette.js。
+import { tierOf } from './grouping';
 import type { UsageToolId } from '@shared/contracts';
 
 export const TOOL_NAMES: Record<UsageToolId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', other: '其他' };
@@ -48,7 +49,7 @@ export function ladderColor(tool: UsageToolId, pos: number, steps: number, price
  * 本家在级别表里一个都没有时用品牌色。
  */
 export function modelColor(id: string, fallbackTool: UsageToolId, tiers: Readonly<Record<string, TierColorInfo>>): string {
-  const t = tiers[id];
+  const t = tierOf(tiers, id);
   if (t) return ladderColor(t.tool, t.pos, t.steps, t.priced);
   let steps = 0;
   for (const x of Object.values(tiers)) if (x.tool === fallbackTool) { steps = Math.max(steps, x.steps); }

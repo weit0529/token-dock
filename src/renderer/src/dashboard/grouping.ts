@@ -1,6 +1,11 @@
 // 按家成块（R-039、R-041）：柱子、图例、圆环、列表共用的显示顺序。
 import type { UsageToolId } from '@shared/contracts';
 
+/** 级别表里查一个模型：只认自有键（模型名叫 constructor、toString 时不取到原型上的东西；审查第 1 轮第 2 条）。 */
+export function tierOf<T>(tiers: Readonly<Record<string, T>>, id: string): T | undefined {
+  return Object.hasOwn(tiers, id) ? tiers[id] : undefined;
+}
+
 /** 家的合计相同时的先后。 */
 export const FAMILY_ORDER: readonly UsageToolId[] = ['claude', 'codex', 'gemini', 'deepseek', 'other'];
 
@@ -24,12 +29,12 @@ export function groupByFamily<T extends { id: string; tool: UsageToolId; tokens:
 ): FamilyGroup<T>[] {
   const fams = new Map<UsageToolId, T[]>();
   for (const it of items) {
-    const f = groupBy === 'tool' ? it.tool : (tiers[it.id]?.tool ?? it.tool);
+    const f = groupBy === 'tool' ? it.tool : (tierOf(tiers, it.id)?.tool ?? it.tool);
     let list = fams.get(f);
     if (!list) fams.set(f, (list = []));
     list.push(it);
   }
-  const rank = (it: T) => tiers[it.id]?.rank ?? Number.POSITIVE_INFINITY;
+  const rank = (it: T) => tierOf(tiers, it.id)?.rank ?? Number.POSITIVE_INFINITY;
   const groups = [...fams].map(([tool, list]) => ({
     tool,
     total: list.reduce((s, x) => s + value(x), 0),
@@ -39,10 +44,10 @@ export function groupByFamily<T extends { id: string; tool: UsageToolId; tokens:
   return groups;
 }
 
-/** 一家的费用：只加有单价的；全都没单价时为 null（和按工具、总计同一个口径）。 */
-export function familyCost(items: ReadonlyArray<{ costUsd: number | null }>): number | null {
+/** 一家的费用：只加有单价的；全都没单价时为 null（和按工具、总计同一个口径）。这段时间 0 用量的项不算（不让它的 $0 盖掉「没单价」；审查第 1 轮第 4 条）。 */
+export function familyCost(items: ReadonlyArray<{ costUsd: number | null; tokens?: number }>): number | null {
   let sum: number | null = null;
-  for (const x of items) if (x.costUsd !== null) sum = (sum ?? 0) + x.costUsd;
+  for (const x of items) if (x.costUsd !== null && x.tokens !== 0) sum = (sum ?? 0) + x.costUsd;
   return sum;
 }
 

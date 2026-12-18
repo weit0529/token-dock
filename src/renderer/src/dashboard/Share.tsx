@@ -7,7 +7,7 @@ import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
 import { md, modelLabel, localDay, type ShowTip } from './shared';
 import { TOOL_NAMES, itemColor } from './palette';
-import { familyCost, groupByFamily } from './grouping';
+import { familyCost, groupByFamily, tierOf } from './grouping';
 import { arcOutside, arcPath, donutAngles, pctText } from './donut';
 
 export type ShareMetric = 'tokens' | 'cost';
@@ -43,6 +43,8 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
   const [hot, setHot] = useState<number | null>(null);
   const [live, setLive] = useState('');
   const tipSrc = useRef<TipSrc>(null);
+  /** 最后一次出提示条的参数：数据刷新、段没变时用新数字重出一遍（审查第 1 轮第 5 条） */
+  const lastTip = useRef<{ i: number; at: { clientX: number; clientY: number }; out?: { x: 1 | -1; y: 1 | -1 }; src: TipSrc } | null>(null);
   const ringRef = useRef<SVGSVGElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const { groupBy, metric, range } = query;
@@ -63,7 +65,13 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
 
   // 换了条件、或者刷新后段的组成和先后变了：收起高亮和提示条。每分钟自动刷新、内容没变时不收（验收照做发现）
   const viewKey = view ? `${groupBy}|${metric}|${range}|${view.ordered.map((x) => x.id).join(',')}` : '';
-  useEffect(() => { setHot(null); onTip(null); }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 段没变（同一个 key）时用新数字重出提示条；key 变了由下一句收起。只在 key 没变时重出：那时这次渲染一定走到了 tipFor 用的那些量
+  const shownKey = useRef('');
+  useEffect(() => {
+    const t = lastTip.current;
+    if (shownKey.current === viewKey && hot !== null && t && t.i === hot) tipFor(t.i, t.at, t.out, t.src);
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { shownKey.current = viewKey; setHot(null); onTip(null); lastTip.current = null; }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function change(next: ShareQuery) {
     setHot(null);
@@ -97,8 +105,11 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     } else if (current.totalCost.unpricedModels.length > 0) {
       const ms = current.totalCost.unpricedModels;
       empty = <Empty title="这段时间算不出费用" text={`用到的模型里有 ${ms.length} 个没有单价：${nameList(ms)}。补上单价后就能按费用看占比。`} btn="前往设置补充单价" onClick={onOpenPricing} />;
-    } else if (current.totalCost.unknownTokens > 0 && !(current.totalCost.usd ?? 0)) {
+    } else if (current.totalCost.unknownTokens >= current.totalTokens) {
       empty = <Empty title="这段时间算不出费用" text="这段时间的用量都没有记录模型名称，查不到单价。" btn="切回按 token 查看" onClick={toTokens} />;
+    } else if (current.totalCost.unknownTokens > 0) {
+      // 单价为 0 的和没记模型名的混在一起（审查第 1 轮第 7 条）
+      empty = <Empty title="这段时间没有费用" text={`用到的模型单价都是 0，另有 ${formatTokens(current.totalCost.unknownTokens)} token 没有记录模型名称，没有可以算占比的费用。`} btn="切回按 token 查看" onClick={toTokens} />;
     } else {
       empty = <Empty title="这段时间没有费用" text="用到的模型单价都是 0，没有可以算占比的费用。" btn="切回按 token 查看" onClick={toTokens} />;
     }
@@ -116,8 +127,9 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     const it = ordered[i];
     if (!it) return onTip(null);
     tipSrc.current = src;
+    lastTip.current = { i, at: { clientX: at.clientX, clientY: at.clientY }, out, src };
     const box = ringRef.current?.getBoundingClientRect();
-    const fam = tiers[it.id]?.tool ?? it.tool;
+    const fam = tierOf(tiers, it.id)?.tool ?? it.tool;
     onTip({
       title: name(it),
       sub: groupBy === 'model' ? TOOL_NAMES[fam] : '',
