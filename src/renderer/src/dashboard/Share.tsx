@@ -168,6 +168,13 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     if (hot !== i) { setHot(i); scrollRow(i); }
     tipFor(i, e, out, 'ring');
   }
+  /** 鼠标在内孔里或圆环外圈以外（段间 1.5px 的缝不算，免得沿环滑动时闪；复判第 2 节第 3 条） */
+  function offRing(e: React.MouseEvent) {
+    const box = ringRef.current?.getBoundingClientRect();
+    if (!box) return true;
+    const d = Math.hypot(e.clientX - box.left - C, e.clientY - box.top - C);
+    return d < r || d > R + LIFT;
+  }
   function onRingKey(e: React.KeyboardEvent) {
     if (e.key === 'Escape') { e.stopPropagation(); clear(); return; }
     const k = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key];
@@ -204,7 +211,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
             aria-roledescription="环形图" aria-label={`占比圆环，${ordered.length} 项，方向键逐项查看`}
             aria-activedescendant={hot !== null ? `seg-${hot}` : undefined}
             onKeyDown={onRingKey} onBlur={onBlur} onMouseLeave={clear}
-            onMouseMove={(e) => { if (hot !== null && !(e.target instanceof SVGPathElement)) clear(); }}>
+            onMouseMove={(e) => { if (hot !== null && offRing(e)) clear(); }}>
             <circle className="ring-focus" cx={C} cy={C} r={r - 6} />
             {ordered.map((it, i) => (
               <path key={it.id} id={`seg-${i}`} role="option" aria-selected={hot === i} aria-label={label(it)}
@@ -236,8 +243,13 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
                   return (
                     <div key={it.id} className={`prow${hot === i ? ' hot' : ''}`} role="listitem" tabIndex={0} data-i={i} aria-label={label(it)}
                       onMouseEnter={() => setHot(i)}
-                      onMouseMove={(e) => tipFor(i, e)}
-                      onMouseDown={(e) => e.preventDefault() /* 鼠标点行不拿焦点，免得移开后高亮卡住（判卷第 3 节第 1 条） */}
+                      onMouseMove={(e) => { if (hot !== i) setHot(i); tipFor(i, e); }}
+                      onMouseDown={(e) => {
+                        // 鼠标点行不拿焦点，免得移开后高亮卡住（判卷第 3 节第 1 条）；键盘先前选中的圆环或别的行让出焦点，白框不留（复判第 2 节第 2 条）
+                        e.preventDefault();
+                        const a = document.activeElement;
+                        if ((a instanceof HTMLElement || a instanceof SVGElement) && (listRef.current?.contains(a) || ringRef.current?.contains(a))) a.blur();
+                      }}
                       onMouseLeave={() => { if (document.activeElement !== e2el(listRef, i)) clear(); }}
                       onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); clear(); } }}
                       onFocus={(e) => { setHot(i); tipBelowRow(i, e.currentTarget); }}
