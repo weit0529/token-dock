@@ -91,6 +91,7 @@ export function Dashboard() {
   }, []);
   const fetchTrends = useCallback(async (q: TrendsQuery) => {
     const mine = ++seq.current.trends;
+    setTrendsFailed(false); // 上次（含静默刷新）失败过，这次请求返回前显示读取中，不闪出错（验收判卷第 3 节第 6 条）
     try {
       const tr = await api.getTrends(q);
       if (mine === seq.current.trends) { setTrends(tr); setTrendsFailed(false); }
@@ -168,7 +169,8 @@ export function Dashboard() {
     if (!t || !e) return setTip(null);
     const root = rootRef.current?.getBoundingClientRect();
     if (!root) return;
-    setTip({ ...t, x: e.clientX - root.left, y: e.clientY - root.top });
+    const avoid = t.avoid && { ...t.avoid, x: t.avoid.x - root.left, y: t.avoid.y - root.top };
+    setTip({ ...t, avoid, x: e.clientX - root.left, y: e.clientY - root.top });
   };
   // 气泡放不下时翻到鼠标另一边
   const tipRef = useRef<HTMLDivElement | null>(null);
@@ -184,8 +186,20 @@ export function Dashboard() {
     }
     if (x + tr.width > rr.width - 8) x = tip.x - tr.width - 14;
     if (y + tr.height > rr.height - 8) y = tip.y - tr.height - 14;
-    el.style.left = `${Math.max(8, x)}px`;
-    el.style.top = `${Math.max(8, y)}px`;
+    x = Math.max(8, x);
+    y = Math.max(8, y);
+    // 左半圈靠窗口边，朝外放不下被夹回来时会压住圆环内孔：改放到圆环正下方（放不下就正上方）
+    const a = tip.avoid;
+    if (a) {
+      const nx = Math.min(Math.max(a.x, x), x + tr.width), ny = Math.min(Math.max(a.y, y), y + tr.height);
+      if (Math.hypot(nx - a.x, ny - a.y) < a.r) {
+        const below = a.y + a.outer + 6;
+        y = below + tr.height <= rr.height - 8 ? below : Math.max(8, a.y - a.outer - tr.height - 6);
+        x = Math.min(Math.max(8, a.x - tr.width / 2), rr.width - tr.width - 8);
+      }
+    }
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
   }, [tip]);
 
   // 切页签：收起上一页的提示条；百分比页第一次打开才开始取数

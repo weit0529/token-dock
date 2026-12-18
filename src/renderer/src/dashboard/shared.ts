@@ -45,6 +45,8 @@ export interface Tip {
   rows: Array<{ label: string; value: string; color?: string }>;
   /** 放在锚点的哪一侧（±1）；不给时放右下、放不下再翻（百分比页让提示条朝圆环外侧，不挡圆心和列表）。 */
   out?: { x: 1 | -1; y: 1 | -1 };
+  /** 不许压住的圆（圆环内孔，圆心 + 内半径）；压住了就挪到圆环外圈 outer 以外的上方或下方。坐标同 x、y */
+  avoid?: { x: number; y: number; r: number; outer: number };
 }
 export type ShowTip = (tip: Omit<Tip, 'x' | 'y'> | null, e?: { clientX: number; clientY: number }) => void;
 

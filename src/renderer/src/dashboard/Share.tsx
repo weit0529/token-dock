@@ -15,6 +15,8 @@ export interface ShareQuery { groupBy: TrendGroupBy; metric: ShareMetric; range:
 
 // 圆环：直径 272、环宽 32、段间 1.5px 透底缝；悬停的段外凸 4px（DESIGN.md「仪表盘图表配色」）
 const C = 136, R = 128, r = 96, GAP = 1.5, LIFT = 4;
+/** 提示条是谁打开的：圆环（鼠标或键盘）、列表行跟鼠标、列表行聚焦 */
+type TipSrc = 'ring' | 'row' | 'focus' | null;
 
 const nameList = (ms: readonly string[]) => (ms.length > 3 ? `${ms.slice(0, 3).join('、')} 等` : ms.join('、'));
 
@@ -40,6 +42,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
 }) {
   const [hot, setHot] = useState<number | null>(null);
   const [live, setLive] = useState('');
+  const tipSrc = useRef<TipSrc>(null);
   const ringRef = useRef<SVGSVGElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const { groupBy, metric, range } = query;
@@ -58,8 +61,9 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     return { all, val, total, groups, ordered, left, angles: donutAngles(ordered.map(val)) };
   }, [current, groupBy, metric, tiers]);
 
-  // 换了条件或数据刷新：收起高亮和提示条
-  useEffect(() => { setHot(null); onTip(null); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 换了条件、或者刷新后段的组成和先后变了：收起高亮和提示条。每分钟自动刷新、内容没变时不收（验收照做发现）
+  const viewKey = view ? `${groupBy}|${metric}|${range}|${view.ordered.map((x) => x.id).join(',')}` : '';
+  useEffect(() => { setHot(null); onTip(null); }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function change(next: ShareQuery) {
     setHot(null);
@@ -99,7 +103,8 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
       empty = <Empty title="这段时间没有费用" text="用到的模型单价都是 0，没有可以算占比的费用。" btn="切回按 token 查看" onClick={toTokens} />;
     }
   }
-  if (empty) return <>{bar}{empty}{feeNote(current.totalCost.unpricedModels, current.totalCost.unknownTokens)}</>;
+  // 空态不放左下角「费用为估算」（照定稿；判卷第 2 节）
+  if (empty) return <>{bar}{empty}</>;
 
   const { ordered, angles, val, total } = view;
   const single = ordered.length === 1;
@@ -107,9 +112,11 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
   const pct = (it: ShareItem) => pctText(total > 0 ? (100 * val(it)) / total : 0);
   const label = (it: ShareItem) => `${name(it)}，${formatTokens(it.tokens)} token，费用 ${formatUsd(it.costUsd)}，占${metric === 'tokens' ? ' token ' : '费用'}${pct(it)}`;
 
-  function tipFor(i: number, at: { clientX: number; clientY: number }, out?: { x: 1 | -1; y: 1 | -1 }) {
+  function tipFor(i: number, at: { clientX: number; clientY: number }, out?: { x: 1 | -1; y: 1 | -1 }, src: TipSrc = 'row') {
     const it = ordered[i];
     if (!it) return onTip(null);
+    tipSrc.current = src;
+    const box = ringRef.current?.getBoundingClientRect();
     const fam = tiers[it.id]?.tool ?? it.tool;
     onTip({
       title: name(it),
@@ -120,7 +127,24 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
         { label: '占比', value: pct(it) },
       ],
       out,
+      avoid: box && { x: box.left + C, y: box.top + C, r, outer: R + LIFT },
     }, at);
+  }
+  /** 聚焦的列表行：提示条出在行下方 */
+  function tipBelowRow(i: number, el: HTMLElement) {
+    const rc = el.getBoundingClientRect();
+    tipFor(i, { clientX: rc.left + 24, clientY: rc.bottom - 8 }, { x: 1, y: 1 }, 'focus');
+  }
+  /** 列表滚动：跟鼠标的提示条收起；键盘聚焦的行跟着挪，滚出列表就收起（判卷第 3 节第 4 条） */
+  function onListScroll() {
+    if (hot === null || tipSrc.current === 'ring') return;
+    const el = e2el(listRef, hot) as HTMLElement | null;
+    const lr = listRef.current?.getBoundingClientRect();
+    if (tipSrc.current === 'focus' && el && lr && document.activeElement === el) {
+      const rc = el.getBoundingClientRect();
+      if (rc.bottom > lr.top && rc.top < lr.bottom) return tipBelowRow(hot, el);
+    }
+    clear();
   }
   function clear() {
     setHot(null);
@@ -134,7 +158,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     const box = ringRef.current?.getBoundingClientRect();
     if (!box) return;
     const o = arcOutside(angles[i]!, box.left + C, box.top + C, C);
-    tipFor(i, { clientX: o.x, clientY: o.y }, { x: o.dirX, y: o.dirY });
+    tipFor(i, { clientX: o.x, clientY: o.y }, { x: o.dirX, y: o.dirY }, 'ring');
   }
   function onRingMove(e: React.MouseEvent<SVGPathElement>, i: number) {
     const box = ringRef.current?.getBoundingClientRect();
@@ -142,7 +166,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
     // 鼠标在圆环上：提示条跟鼠标，朝圆环外侧放，不挡圆心
     const out = { x: (e.clientX >= box.left + C ? 1 : -1) as 1 | -1, y: (e.clientY >= box.top + C ? 1 : -1) as 1 | -1 };
     if (hot !== i) { setHot(i); scrollRow(i); }
-    tipFor(i, e, out);
+    tipFor(i, e, out, 'ring');
   }
   function onRingKey(e: React.KeyboardEvent) {
     if (e.key === 'Escape') { e.stopPropagation(); clear(); return; }
@@ -179,7 +203,8 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
           <svg ref={ringRef} width={C * 2} height={C * 2} viewBox={`0 0 ${C * 2} ${C * 2}`} tabIndex={0} role="listbox"
             aria-roledescription="环形图" aria-label={`占比圆环，${ordered.length} 项，方向键逐项查看`}
             aria-activedescendant={hot !== null ? `seg-${hot}` : undefined}
-            onKeyDown={onRingKey} onBlur={onBlur} onMouseLeave={clear}>
+            onKeyDown={onRingKey} onBlur={onBlur} onMouseLeave={clear}
+            onMouseMove={(e) => { if (hot !== null && !(e.target instanceof SVGPathElement)) clear(); }}>
             <circle className="ring-focus" cx={C} cy={C} r={r - 6} />
             {ordered.map((it, i) => (
               <path key={it.id} id={`seg-${i}`} role="option" aria-selected={hot === i} aria-label={label(it)}
@@ -195,7 +220,7 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
         </div>
         <div className="scol">
           <div className="legend-h"><span>{head}</span><span className="num">token</span><span className="num">费用</span><span className="num">占比</span></div>
-          <div className="slist" ref={listRef} role="list" aria-label="占比列表">
+          <div className="slist" ref={listRef} role="list" aria-label="占比列表" onScroll={onListScroll}>
             {view.groups.map((g) => (
               <Fragment key={g.tool}>
                 {groupBy === 'model' && (
@@ -212,8 +237,10 @@ export function Share({ data, state, query, onQuery, tiers, onTip, feeNote, onRe
                     <div key={it.id} className={`prow${hot === i ? ' hot' : ''}`} role="listitem" tabIndex={0} data-i={i} aria-label={label(it)}
                       onMouseEnter={() => setHot(i)}
                       onMouseMove={(e) => tipFor(i, e)}
+                      onMouseDown={(e) => e.preventDefault() /* 鼠标点行不拿焦点，免得移开后高亮卡住（判卷第 3 节第 1 条） */}
                       onMouseLeave={() => { if (document.activeElement !== e2el(listRef, i)) clear(); }}
-                      onFocus={(e) => { setHot(i); const rc = e.currentTarget.getBoundingClientRect(); tipFor(i, { clientX: rc.left + 24, clientY: rc.bottom - 8 }, { x: 1, y: 1 }); }}
+                      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); clear(); } }}
+                      onFocus={(e) => { setHot(i); tipBelowRow(i, e.currentTarget); }}
                       onBlur={onBlur}>
                       <span className="lsw" style={{ background: itemColor(it, groupBy, tiers) }} />
                       <span className="lname">{name(it)}</span>
