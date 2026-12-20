@@ -6,6 +6,7 @@ import { ASSET_DOWNLOAD_PREFIX, MAC_ARM64_ASSET, WINDOWS_ASSET, parseLatestRelea
 import { ZipError } from '../../../src/core/update/zip-extract';
 import { TransportError, type TransportErrorCode } from '../../../src/main/net/update-transport';
 import type { PlatformUpdateDriver, PreflightFailure } from '../../../src/main/update/driver';
+import { readCheckRecord } from '../../../src/main/update/check-record';
 import { rawFs, rawRmSync } from '../../../src/main/update/raw-fs';
 import { UpdateService, type UpdateServiceDeps } from '../../../src/main/update/service';
 import type { UpdateState } from '../../../src/shared/contracts';
@@ -53,7 +54,7 @@ beforeEach(() => {
   vi.mocked(parseSha256File).mockReset().mockImplementation((text, name) => text === checksum && name === WINDOWS_ASSET ? digest : null);
 });
 
-async function setup(root: string, appVersion = currentVersion, supported = true) {
+async function setup(root: string, appVersion = currentVersion, supported = true, skippedUpdateVersion: string | null = null) {
   const appDir = join(root, 'TokenDock');
   const dataDir = join(root, 'data');
   await Promise.all([mkdir(appDir), mkdir(dataDir)]);
@@ -73,6 +74,10 @@ async function setup(root: string, appVersion = currentVersion, supported = true
     }),
     sha256File: vi.fn<UpdateServiceDeps['sha256File']>().mockResolvedValue(digest),
     send: vi.fn<UpdateServiceDeps['send']>(),
+    settings: { autoCheckUpdates: true, skippedUpdateVersion },
+    saveSkippedVersion: vi.fn<UpdateServiceDeps['saveSkippedVersion']>(),
+    notify: vi.fn<UpdateServiceDeps['notify']>(),
+    onManualUpdate: vi.fn<UpdateServiceDeps['onManualUpdate']>(),
     log: vi.fn<UpdateServiceDeps['log']>(),
     quitForUpdate: vi.fn<UpdateServiceDeps['quitForUpdate']>().mockResolvedValue(undefined),
     now: () => clock,
@@ -559,4 +564,215 @@ it('macOS 驱动缺包时文案提示 macOS 安装包', async () => {
     canRetry: true,
   });
   await expectClean();
+});
+
+it.each([
+  ['断网', new TransportError('network', 'sensitive address')],
+  ['503', new TransportError('http-error', 'sensitive HTTP 503')],
+  ['限流', new TransportError('rate-limited', 'sensitive header', now + 60_000)],
+  ['超时', new TransportError('stalled', 'sensitive address')],
+  ['坏 JSON', new SyntaxError('sensitive text')],
+  ['版本格式不合法', null],
+] as const)('静默检查遇到%s：不改状态、标记和记录，不发错误或泄漏正文', async (_, error) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, advanceTime } = await setup(dir.path);
+  expect(await service.checkSilently()).toEqual({ kind: 'success', checkedAt: now });
+  const before = service.getState();
+  const file = join(deps.dataDir, 'update-check.json');
+  const record = await readFile(file, 'utf8');
+  expect(JSON.parse(record)).toEqual({ lastCheckedAt: now, latestVersion: targetVersion });
+  advanceTime(86_400_000);
+  deps.send.mockClear();
+  deps.notify.mockClear();
+  if (error) deps.fetchLatestRelease.mockRejectedValueOnce(error);
+  else vi.mocked(parseLatestRelease).mockReturnValueOnce({ kind: 'error', code: 'bad-release', version: null });
+  const result = await service.checkSilently();
+  expect(result.kind).toBe('failure');
+  if (error instanceof TransportError && error.code === 'rate-limited') expect(result).toMatchObject({ resetAt: now + 60_000 });
+  expect(service.getState()).toEqual(before);
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(deps.notify).not.toHaveBeenCalled();
+  expect(deps.log.mock.calls.flat().join('\n')).not.toContain('sensitive');
+  expect(await readFile(file, 'utf8')).toBe(record);
+});
+
+it('静默检查只查正式版，不下载；完整附件才提醒，缺附件撤标记但不进冷却', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, driver, advanceTime } = await setup(dir.path);
+  const actual = await vi.importActual<typeof import('../../../src/core/update/release')>('../../../src/core/update/release');
+  vi.mocked(parseLatestRelease).mockImplementation(actual.parseLatestRelease);
+  const assets = [release.zip, release.sha256].map(({ name, url, size }) => ({ name, size, browser_download_url: url }));
+  const json = { tag_name: release.tag, draft: false, prerelease: false, assets };
+  deps.fetchLatestRelease.mockResolvedValue({ kind: 'json', json });
+  for (const asset of assets) {
+    deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: { ...json, assets: [asset] } });
+    expect(await service.checkSilently()).toEqual({ kind: 'incomplete' });
+    expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null });
+  }
+  expect(await readdir(deps.dataDir)).toEqual([]);
+  expect(deps.notify).not.toHaveBeenCalled();
+  await service.checkSilently();
+  expect(deps.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    phase: 'available', availableVersion: targetVersion, targetVersion, skippedVersion: null,
+  }));
+  expect(deps.notify).toHaveBeenCalledExactlyOnceWith(targetVersion);
+  expect(await readdir(deps.dataDir)).toEqual(['update-check.json']);
+  advanceTime(5000);
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: { ...json, assets: [] } });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null, targetVersion: null });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: targetVersion });
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+  expect(driver.preflight).not.toHaveBeenCalled();
+});
+
+it.each(['404', '草稿或预发布', '同版', '本机更高'])('静默和手动查到%s都清标记、记录成功时间', async (which) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, advanceTime, atPhase } = await setup(dir.path);
+  if (which === '404') deps.fetchLatestRelease.mockResolvedValue({ kind: 'not-found' });
+  else if (which === '草稿或预发布') vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'none' });
+  else vi.mocked(parseLatestRelease).mockReturnValue({
+    kind: 'release', release: { ...release, version: which === '同版' ? currentVersion : '0.2.0' },
+  });
+  service.restoreKnownVersion(targetVersion);
+  await service.checkSilently();
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: null });
+  expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null, targetVersion: null });
+  service.restoreKnownVersion(targetVersion);
+  advanceTime(1000);
+  expect(service.start()).toMatchObject({ phase: 'checking', availableVersion: null });
+  expect(await atPhase('up-to-date')).toMatchObject({ availableVersion: null, targetVersion: null });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now + 1000, latestVersion: null });
+  expect(deps.notify).not.toHaveBeenCalled();
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+  vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'release', release });
+  deps.fetchLatestRelease.mockResolvedValue({ kind: 'json', json: {} });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ phase: 'available', targetVersion, availableVersion: targetVersion });
+});
+
+it('恢复缓存和撤销跳过只恢复标记，开关关着时不联网也不删记录', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps } = await setup(dir.path);
+  for (const version of ['1.3', '0.3.0', currentVersion, '0.4.0-beta']) {
+    service.restoreKnownVersion(version);
+    expect(service.getState().availableVersion).toBeNull();
+  }
+  service.restoreKnownVersion(targetVersion);
+  const marked = service.getState();
+  expect(marked).toMatchObject({ phase: 'available', targetVersion, availableVersion: targetVersion });
+  expect(service.skipVersion('0.4.1')).toEqual(marked);
+  expect(deps.saveSkippedVersion).not.toHaveBeenCalled();
+  expect(service.skipVersion(targetVersion)).toMatchObject({
+    phase: 'idle', targetVersion: null, availableVersion: null, skippedVersion: targetVersion,
+  });
+  expect(service.clearSkippedVersion()).toEqual(marked);
+  expect(deps.fetchLatestRelease).not.toHaveBeenCalled();
+  expect(deps.notify).not.toHaveBeenCalled();
+  await service.checkSilently();
+  service.skipVersion(targetVersion);
+  service.setAutoCheckUpdates(false);
+  expect(service.clearSkippedVersion()).toMatchObject({ phase: 'idle', skippedVersion: null, availableVersion: null });
+  expect(await service.checkSilently()).toEqual({ kind: 'skipped' });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: targetVersion });
+  service.setAutoCheckUpdates(true);
+  expect(service.getState()).toEqual(marked);
+  expect(deps.fetchLatestRelease).toHaveBeenCalledTimes(1);
+  expect(deps.notify).toHaveBeenCalledTimes(1);
+});
+
+it('跳过的版本不再提醒，更高版本清掉跳过并正常提醒', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps } = await setup(dir.path);
+  service.restoreKnownVersion(targetVersion);
+  service.skipVersion(targetVersion);
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null, skippedVersion: targetVersion });
+  expect(deps.notify).not.toHaveBeenCalled();
+  vi.mocked(parseLatestRelease).mockReturnValueOnce({ kind: 'release', release: { ...release, version: '0.10.0' } });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ phase: 'available', availableVersion: '0.10.0', targetVersion: '0.10.0', skippedVersion: null });
+  expect(deps.saveSkippedVersion.mock.calls).toEqual([[targetVersion], [null]]);
+  expect(deps.notify).toHaveBeenCalledExactlyOnceWith('0.10.0');
+});
+
+it.each(['0.3.0', currentVersion, targetVersion])('启动清除本机已达到的跳过版本 %s，保留较高版本', async (skipped) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps } = await setup(dir.path, currentVersion, true, skipped);
+  await service.onStartup({});
+  expect(service.getState().skippedVersion).toBe(skipped === targetVersion ? skipped : null);
+  expect(deps.saveSkippedVersion.mock.calls).toEqual(skipped === targetVersion ? [] : [[null]]);
+});
+
+it('手动检查即使跳过也下载，检查成功时记时间，下载失败不抹去跳过', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, targetVersion);
+  deps.downloadFile.mockRejectedValueOnce(new TransportError('network', 'synthetic'));
+  service.start();
+  expect(await atPhase('error')).toMatchObject({ availableVersion: null, skippedVersion: targetVersion });
+  expect(deps.downloadFile).toHaveBeenCalledTimes(1);
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: targetVersion });
+  expect(deps.onManualUpdate.mock.calls).toEqual([[true], [false, now]]);
+  expect(deps.notify).not.toHaveBeenCalled();
+});
+
+it.each(['cancelled', 'error'] as const)('手动更新%s后保留原说明和标记，跳过才清空出错字段', async (phase) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, '0.3.2');
+  deps.downloadFile.mockRejectedValueOnce(new TransportError(phase === 'error' ? 'network' : 'aborted', 'synthetic'));
+  service.start();
+  const state = await atPhase(phase);
+  expect(state).toMatchObject({ availableVersion: targetVersion, skippedVersion: null, canRetry: true, showDownloadPage: true });
+  expect(deps.saveSkippedVersion).toHaveBeenCalledWith(null);
+  expect(deps.notify).not.toHaveBeenCalled();
+  deps.fetchLatestRelease.mockRejectedValueOnce(new TransportError('network', 'synthetic'));
+  deps.send.mockClear();
+  await service.checkSilently();
+  expect(service.getState()).toEqual(state);
+  expect(deps.send).not.toHaveBeenCalled();
+  await service.checkSilently();
+  expect(service.getState()).toEqual(state);
+  expect(service.skipVersion(targetVersion)).toMatchObject({
+    phase: 'idle', message: null, errorCode: null, progress: null, targetVersion: null, availableVersion: null,
+    skippedVersion: targetVersion, showDownloadPage: false, canRetry: false, cancelledAfterDownload: false,
+  });
+});
+
+it.each(['手动开始', '关开关', '退出'])('%s会中止静默请求，迟到的结果不能重新显示标记或写记录', async (action) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path);
+  let finish!: () => void;
+  deps.fetchLatestRelease.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ kind: 'json', json: {} });
+  }));
+  const checking = service.checkSilently();
+  const signal = deps.fetchLatestRelease.mock.calls[0]![1]!;
+  expect(service.getState().phase).toBe('idle');
+  expect(deps.send).not.toHaveBeenCalled();
+  expect((await service.checkSilently()).kind).toBe('skipped');
+  if (action === '手动开始') {
+    deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'not-found' });
+    service.start();
+    expect((await service.checkSilently()).kind).toBe('skipped');
+    await atPhase('up-to-date');
+  } else if (action === '关开关') service.setAutoCheckUpdates(false);
+  else service.dispose();
+  expect(signal.aborted).toBe(true);
+  finish();
+  expect((await checking).kind).toBe('skipped');
+  expect(service.getState().availableVersion).toBeNull();
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: action === '手动开始' ? now : null, latestVersion: null });
+  expect(deps.notify).not.toHaveBeenCalled();
+});
+
+it('检查记录缺失或损坏按全空处理，版本号与时间戳都校验', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-record-'));
+  const empty = { lastCheckedAt: null, latestVersion: null };
+  expect(readCheckRecord(dir.path)).toEqual(empty);
+  const path = join(dir.path, 'update-check.json');
+  for (const text of ['{', 'null', '{}', '{"lastCheckedAt":1,"latestVersion":"x"}',
+    '{"lastCheckedAt":-1,"latestVersion":"1.2.3"}', '{"lastCheckedAt":"1","latestVersion":null}']) {
+    await writeFile(path, text);
+    expect(readCheckRecord(dir.path)).toEqual(empty);
+  }
 });

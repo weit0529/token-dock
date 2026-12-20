@@ -178,18 +178,23 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
     flush: vi.fn(),
   };
   const views = new Map<ViewName, FakeWindow>();
+  const onMenuChanged = vi.fn();
+  const queries = new Map<ViewName, Record<string, string> | undefined>();
   const log = vi.fn<(line: string) => void>();
   const onPowerRecovered = vi.fn();
   const wm = new WindowManager({
     preload: '/synthetic/preload.cjs',
-    load: (win, view) => { views.set(view, win as unknown as FakeWindow); },
+    load: (win, view, query) => {
+      views.set(view, win as unknown as FakeWindow);
+      queries.set(view, query);
+    },
     store: store as never,
     onSettingsChanged: vi.fn(),
     onPowerRecovered,
     refreshNow: vi.fn(async () => ({ ok: true })),
     quit: vi.fn(),
     log,
-    onMenuChanged: vi.fn(),
+    onMenuChanged,
     queryMacChrome: vi.fn(async () => ({ dockVisible: true, menuBarVisible: true, safeAreaTop: 0 })),
   });
   wm.create();
@@ -198,7 +203,7 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
   const size = orientation === 'right' ? { width: 88, height: 500 } : { width: 500, height: 56 };
   wm.reportContentSize(dock.webContents as never, { ...size, key: dockLayoutKey(orientation, 'autohide') });
   return {
-    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS,
+    wm, dock, views, queries, onMenuChanged, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS,
     POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   };
 }
@@ -243,6 +248,209 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('新版本提醒', () => {
+  const version = '0.7.1';
+  const anchor = { x: 10, y: 20, width: 32, height: 32 };
+
+  function ready({ views, wm }: Awaited<ReturnType<typeof createAutohideManager>>) {
+    const win = views.get('notify')!;
+    win.emit('ready-to-show');
+    wm.reportContentSize(win.webContents as never, { width: 404, height: 160, key: 'notify' });
+    expect(win.isVisible()).toBe(true);
+    return win;
+  }
+
+  it('恢复标记只改菜单和齿轮，自动检查才显示无焦点的卡；同版不重复开，稍后仍保留菜单', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, views, dock, onMenuChanged } = ctx;
+    wm.setUpdateAvailable(version);
+    expect(views.has('notify')).toBe(false);
+    expect(dock.webContents.send).toHaveBeenCalledWith(IPC.updateAvailable, version);
+    expect(onMenuChanged).toHaveBeenCalledTimes(1);
+    expect(wm.menuTemplate().slice(0, 2)).toMatchObject([{ label: '发现新版本 0.7.1…' }, { type: 'separator' }]);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    expect(win.options).toMatchObject({ focusable: false, show: false, width: 288, hasShadow: process.platform === 'darwin' });
+    expect(win.focused).toBe(false);
+    expectWindowBounds(win, { x: 1208, y: 570, width: 288, height: 160 });
+    wm.showUpdateNotify(version);
+    expect(views.get('notify')).toBe(win);
+    expect(win.moveTop).toHaveBeenCalledTimes(1);
+    wm.hideUpdateNotify();
+    wm.layout();
+    expect(win.destroyed).toBe(true);
+    expect(views.get('notify')).toBe(win);
+    expect(wm.menuTemplate()[0]?.label).toBe('发现新版本 0.7.1…');
+    wm.showUpdateNotify(version);
+    const next = ready(ctx);
+    expect(next).not.toBe(win);
+    wm.setUpdateAvailable(null);
+    expect(next.webContents.send).toHaveBeenCalledWith(IPC.updateAvailable, null);
+    expect(next.destroyed).toBe(true);
+    expect(onMenuChanged).toHaveBeenCalledTimes(2);
+    expect(wm.menuTemplate()[0]?.label).toBe('打开仪表盘');
+    wm.dispose();
+  });
+
+  it('收成细线先挂起，展开再弹；鼠标在卡片或通道内保持展开，未操作则随小条反复收放', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, dock, views } = ctx;
+    vi.advanceTimersByTime(500);
+    expect(dock.isVisible()).toBe(false);
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    expect(views.has('notify')).toBe(false);
+    cursor = { x: 1599, y: 480 };
+    vi.advanceTimersByTime(400);
+    const win = ready(ctx);
+    for (const x of [1300, 1500]) {
+      cursor = { x, y: 650 };
+      vi.advanceTimersByTime(1000);
+      expect(win.isVisible()).toBe(true);
+      expect(dock.isVisible()).toBe(true);
+    }
+    cursor = { x: 10, y: 10 };
+    vi.advanceTimersByTime(500);
+    expect(win.isVisible()).toBe(false);
+    expect(dock.isVisible()).toBe(false);
+    cursor = { x: 1599, y: 480 };
+    vi.advanceTimersByTime(400);
+    expect(win.isVisible()).toBe(true);
+    wm.dispose();
+    expect(win.destroyed).toBe(true);
+  });
+
+  it('悬停卡出现或固定时让位，拖动期间隐藏，松手后在新位置恢复', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, views } = ctx;
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    wm.hoverEnter('claude', anchor);
+    const card = views.get('card')!;
+    card.emit('ready-to-show');
+    wm.reportContentSize(card.webContents as never, { width: 288, height: 200, key: 'claude' });
+    expect(card.isVisible()).toBe(true);
+    expect(win.isVisible()).toBe(false);
+    wm.togglePin('claude', anchor);
+    wm.hoverLeave();
+    vi.advanceTimersByTime(500);
+    expect(win.isVisible()).toBe(false);
+    wm.unpin();
+    expect(card.isVisible()).toBe(false);
+    expect(win.isVisible()).toBe(true);
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 344, 450);
+    expect(win.isVisible()).toBe(false);
+    wm.dockDrag('end', 344, 450);
+    expect(win.isVisible()).toBe(true);
+    expectWindowBounds(win, { x: 396, y: 540, width: 288, height: 160 });
+    wm.dispose();
+  });
+
+  it.skipIf(process.platform !== 'win32')('停靠时收到全屏通知先挂起，退出后显示', async () => {
+    const { APPBAR_CALLBACK, ABN_FULLSCREENAPP } = await import('../../src/main/win32/appbar');
+    const ctx = await createAutohideManager();
+    const { wm, dock, views } = ctx;
+    wm.updateSettings({ layer: 'appbar' });
+    const callback = dock.hookWindowMessage.mock.calls.find(([msg]) => msg === APPBAR_CALLBACK)![1];
+    const fullscreen = (on: boolean) => callback(Buffer.from([ABN_FULLSCREENAPP, 0, 0, 0]), Buffer.from([Number(on), 0, 0, 0]));
+    fullscreen(true);
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    expect(views.has('notify')).toBe(false);
+    fullscreen(false);
+    const win = ready(ctx);
+    fullscreen(true);
+    expect(win.isVisible()).toBe(false);
+    fullscreen(false);
+    expect(win.isVisible()).toBe(true);
+    wm.dispose();
+  });
+
+  it.each(['标记消失', '打开设置', '关提醒', '关自动', '稍后'])('%s清掉挂起，不在悬停结束或重新开开关后补弹', async (action) => {
+    const { wm, views } = await createAutohideManager();
+    wm.hoverEnter('claude', anchor);
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    if (action === '标记消失') wm.setUpdateAvailable(null);
+    else if (action === '打开设置') wm.openSettings();
+    else if (action === '关提醒') wm.updateSettings({ notifyOnUpdate: false });
+    else if (action === '关自动') wm.updateSettings({ autoCheckUpdates: false });
+    else wm.hideUpdateNotify();
+    wm.unpin();
+    wm.updateSettings({ autoCheckUpdates: true, notifyOnUpdate: true });
+    wm.layout();
+    expect(views.has('notify')).toBe(false);
+    wm.dispose();
+  });
+
+  it('关闭提醒时保留标记；开关重开不弹，下一次查到时弹，支持磨砂预览', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, views } = ctx;
+    wm.setUpdateAvailable(version);
+    wm.updateSettings({ notifyOnUpdate: false });
+    wm.showUpdateNotify(version);
+    wm.updateSettings({ notifyOnUpdate: true });
+    expect(views.has('notify')).toBe(false);
+    expect(wm.menuTemplate()[0]?.label).toBe('发现新版本 0.7.1…');
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    wm.previewSettings({ glassTransparency: 65 });
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.settingsChanged, expect.objectContaining({ glassTransparency: 65 }));
+    wm.setUpdateAvailable('0.7.2');
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.updateAvailable, '0.7.2');
+    wm.updateSettings({ notifyOnUpdate: false });
+    expect(win.destroyed).toBe(true);
+    wm.dispose();
+  });
+
+  it('换向和调整齿轮位置时重算；副屏异 DPI 定位及拔屏回落', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    wm.updateSettings({ orientation: 'top' });
+    expect(win.isVisible()).toBe(false);
+    wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    expectWindowBounds(win, { x: 762, y: 72, width: 288, height: 160 });
+    wm.reportGearRect({ x: 410, y: 12, width: 32, height: 32 });
+    expectWindowBounds(win, { x: 716, y: 72, width: 288, height: 160 });
+    const bounds = { x: -1200, y: -200, width: 1200, height: 900 };
+    const secondary = { id: 2, bounds, workArea: bounds, scaleFactor: 1.5, pxOrigin: { x: -1800, y: -300 } };
+    activeDisplays = [display, secondary];
+    wm.updateSettings({ dockDisplayId: 2 });
+    expectWindowBoundsOn(win, { x: -684, y: -128, width: 288, height: 160 }, secondary);
+    activeDisplays = [display];
+    screenEmitter.emit('display-removed');
+    expectWindowBounds(win, { x: 716, y: 72, width: 288, height: 160 });
+    wm.dispose();
+  });
+
+  it('菜单新开设置带 focus，已开窗口按先常规、后 reveal 的顺序发送并聚焦', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, views, queries } = ctx;
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    wm.menuTemplate()[0]?.click?.({} as never, undefined, {} as never);
+    expect(win.destroyed).toBe(true);
+    expect(queries.get('settings')).toEqual({ tab: 'general', reveal: 'focus' });
+    const settings = views.get('settings')!;
+    for (const reveal of ['scroll', 'focus', 'accepted'] as const) {
+      settings.webContents.send.mockClear();
+      wm.openSettings('pricing', reveal);
+      expect(settings.webContents.send.mock.calls).toEqual([[IPC.settingsTab, 'general'], [IPC.updateReveal, reveal]]);
+      expect(settings.focused).toBe(true);
+    }
+    wm.closeSettings();
+    wm.openSettings('pricing');
+    expect(queries.get('settings')).toEqual({ tab: 'pricing' });
+    wm.dispose();
+  });
 });
 
 describe('WindowManager 自由拖动与贴边', () => {
