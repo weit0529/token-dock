@@ -121,6 +121,8 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   /** 跳过、恢复之后下一次画完要把焦点放到哪个按钮（decisions-1.md 第 6.3 条） */
   const focusNext = useRef<FocusTarget | null>(null);
   const auto = settings.autoCheckUpdates;
+  // 在画的时候就记下（不等 effect）：主进程先发 reveal 再开始更新，下面「阶段变了」的 effect 才不会先念「正在检查更新」
+  if (reveal === 'accepted') accepted.current = true;
 
   useEffect(() => {
     let alive = true;
@@ -176,8 +178,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
     row.scrollIntoView({ block: 'nearest' });
     if (reveal === 'scroll') return;
     if (reveal === 'accepted') {
-      // 主进程已经开始一键更新：焦点放「取消」；读屏等开始下载、知道版本号时再念
-      if (s.phase === 'checking' || s.phase === 'downloading') accepted.current = true;
+      // 主进程随后开始一键更新：焦点放右边按钮（立即更新 → 取消是同一个按钮）；读屏等开始下载、知道版本号时再念
       if (s.phase === 'downloading') {
         accepted.current = false;
         onLive(`开始下载 ${s.targetVersion ?? ''}，完成后将自动重启`);

@@ -152,6 +152,7 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
     const el = innerRef.current;
     const gear = gearRef.current;
     if (!el || !gear) return;
+    lastGear.current = ''; // 换了摆法主进程会清掉旧位置，这里一定重报
     const send = () => {
       const r = anchorOf(gear);
       if (r.width <= 0 || r.height <= 0) return;
@@ -161,8 +162,10 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
       api.reportGearRect(r);
     };
     send();
+    // 停靠顶部时 dock-inner 占满宽、内容居中，里面变宽变窄它自己不变：连里面各块一起盯
     const ro = new ResizeObserver(send);
     ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
     window.addEventListener('resize', send);
     return () => { ro.disconnect(); window.removeEventListener('resize', send); };
   }, [key]);

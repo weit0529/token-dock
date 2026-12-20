@@ -551,8 +551,9 @@ export class UpdateService {
   }
 
   private availableVersion(): string | null {
+    const known = parseVersion(this.knownVersion ?? ''), skipped = parseVersion(this.state.skippedVersion ?? '');
     return this.state.supported && this.autoCheckUpdates && STARTABLE.has(this.state.phase) &&
-      this.knownVersion !== this.state.skippedVersion ? this.knownVersion : null;
+      known && (!skipped || compareVersions(known, skipped) > 0) ? this.knownVersion : null;
   }
 
   private publishAvailability(): void {
@@ -563,7 +564,10 @@ export class UpdateService {
     const version = this.availableVersion();
     this.state.availableVersion = version;
     const { phase } = this.state;
-    if (version && (phase === 'idle' || phase === 'up-to-date' || phase === 'available')) {
+    // 取消、出错后又查到另一个新版本：换成「发现新版本」，免得说明写旧版本、「跳过此版本」却跳过新的（第 24 轮验收）
+    const stale = (phase === 'cancelled' || phase === 'error') && this.state.targetVersion !== null && this.state.targetVersion !== version;
+    if (version && (phase === 'idle' || phase === 'up-to-date' || phase === 'available' || stale)) {
+      if (stale) Object.assign(this.state, { errorCode: null, message: null, showDownloadPage: false, canRetry: false, cancelledAfterDownload: false });
       this.state.phase = 'available';
       this.state.targetVersion = version;
       this.state.remoteVersion = null;

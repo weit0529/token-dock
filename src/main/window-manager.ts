@@ -1536,6 +1536,7 @@ export class WindowManager {
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
       if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
       if (reveal) this.settingsWin.webContents.send(IPC.updateReveal, reveal);
+      if (this.settingsWin.isMinimized()) this.settingsWin.restore();
       this.settingsWin.show();
       this.settingsWin.focus();
       return;
@@ -1593,8 +1594,9 @@ export class WindowManager {
       this.showSettings();
     } else {
       // 磨砂（透明）窗口在 Windows 上最小最大尺寸被锁在当前大小，setSize 缩不回去、底下露出第二道框；setBounds 不受限（第 21 轮验收，待办第 24 条）
+      // 窗口已显示后长高（「更新」一节异步挂上、从模型价格页切回）：底边不许出工作区，往上挪（第 24 轮验收）
       const { x, y } = w.getBounds();
-      w.setBounds({ x, y, ...bounds });
+      w.setBounds({ x, y: Math.max(wa.y + 8, Math.min(y, wa.y + wa.height - 8 - bounds.height)), ...bounds });
     }
   }
 

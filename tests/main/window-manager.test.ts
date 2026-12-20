@@ -99,6 +99,8 @@ class FakeWindow extends EventEmitter {
   showInactive() { this.visible = true; }
   hide() { this.visible = false; }
   focus() { this.focused = true; }
+  isMinimized() { return false; }
+  restore() {}
   close() { this.destroyed = true; this.visible = false; this.emit('closed'); }
   destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
   setBounds(b: { x: number; y: number; width: number; height: number }) { this.bounds = b; }
@@ -449,6 +451,24 @@ describe('新版本提醒', () => {
     wm.closeSettings();
     wm.openSettings('pricing');
     expect(queries.get('settings')).toEqual({ tab: 'pricing' });
+    wm.dispose();
+  });
+
+  it('设置窗口显示后再长高：底边不出工作区，往上挪（第 24 轮验收判卷第 1 条）', async () => {
+    const { wm, views } = await createAutohideManager();
+    wm.openSettings();
+    const settings = views.get('settings')!;
+    wm.reportContentSize(settings.webContents as never, { width: 440, height: 500, key: 'settings' });
+    const wa = { y: 0, height: 960 };
+    expect(settings.getBounds()).toMatchObject({ y: (wa.height - 500) / 2, height: 500 });
+    // 「更新」一节异步挂上后内容比工作区还高：窗口限高、贴到离上下边各 8
+    wm.reportContentSize(settings.webContents as never, { width: 440, height: 2000, key: 'settings' });
+    expect(settings.getBounds()).toMatchObject({ y: wa.y + 8, height: wa.height - 16 });
+    // 长到 700：留在原来的位置会出底边，往上挪到底边离工作区 8
+    wm.reportContentSize(settings.webContents as never, { width: 440, height: 500, key: 'settings' });
+    settings.setBounds({ ...settings.getBounds(), y: 400 });
+    wm.reportContentSize(settings.webContents as never, { width: 440, height: 700, key: 'settings' });
+    expect(settings.getBounds()).toMatchObject({ y: wa.height - 8 - 700, height: 700 });
     wm.dispose();
   });
 });

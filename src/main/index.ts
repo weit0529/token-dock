@@ -534,9 +534,9 @@ handle(IPC.unskipUpdateVersion, (e) => {
 });
 on(IPC.acceptUpdateNotify, (e) => {
   if (!updateDriver.supported || !wm.isNotifySender(e.sender) || !updater.getState().availableVersion) return;
-  wm.hideUpdateNotify();
-  updater.start();
+  // 先让设置知道是从卡片来的，再开始更新：已开着的设置不会先念「正在检查更新」（第 24 轮验收）
   wm.openSettings('general', 'accepted');
+  updater.start();
 });
 on(IPC.dismissUpdateNotify, (e) => {
   if (updateDriver.supported && wm.isNotifySender(e.sender)) wm.hideUpdateNotify();

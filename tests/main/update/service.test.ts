@@ -716,6 +716,30 @@ it('手动检查即使跳过也下载，检查成功时记时间，下载失败�
   expect(deps.notify).not.toHaveBeenCalled();
 });
 
+it('跳过更高版本后 GitHub 退回较低的新版本：仍不标、不弹（第 24 轮验收判卷第 2 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps } = await setup(dir.path);
+  service.restoreKnownVersion('0.10.0');
+  service.skipVersion('0.10.0');
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null, skippedVersion: '0.10.0' });
+  expect(deps.notify).not.toHaveBeenCalled();
+});
+
+it.each(['cancelled', 'error'] as const)('%s后又查到另一个新版本：换成「发现新版本」，跳过的是看得见的那个（第 24 轮验收判卷第 3 条）', async (phase) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path);
+  deps.downloadFile.mockRejectedValueOnce(new TransportError(phase === 'error' ? 'network' : 'aborted', 'synthetic'));
+  service.start();
+  expect(await atPhase(phase)).toMatchObject({ targetVersion, availableVersion: targetVersion });
+  vi.mocked(parseLatestRelease).mockReturnValueOnce({ kind: 'release', release: { ...release, version: '0.10.0' } });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({
+    phase: 'available', targetVersion: '0.10.0', availableVersion: '0.10.0',
+    message: null, errorCode: null, showDownloadPage: false, canRetry: false, cancelledAfterDownload: false,
+  });
+});
+
 it.each(['cancelled', 'error'] as const)('手动更新%s后保留原说明和标记，跳过才清空出错字段', async (phase) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, '0.3.2');
