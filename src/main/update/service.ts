@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MAC_ARM64_ASSET, compareVersions, parseLatestRelease, parseSha256File, parseVersion, type AssetInfo } from '../../core/update/release';
+import { MAC_ARM64_ASSET, compareVersions, parseLatestRelease, parseSha256File, parseVersion, type AssetInfo, type ParsedRelease } from '../../core/update/release';
 import { ZipError } from '../../core/update/zip-extract';
-import type { UpdateErrorCode, UpdatePhase, UpdateState } from '../../shared/contracts';
+import type { Settings, UpdateErrorCode, UpdatePhase, UpdateState } from '../../shared/contracts';
 import { TransportError, type TransportErrorCode } from '../net/update-transport';
+import { writeCheckRecord } from './check-record';
 import type { ApplyConfig, PlatformUpdateDriver, PreflightFailure } from './driver';
 import { rawFs, rawRmSync } from './raw-fs';
 
@@ -18,6 +19,10 @@ export interface UpdateServiceDeps {
   downloadFile: typeof import('../net/update-transport').downloadFile;
   sha256File(path: string, signal: AbortSignal): Promise<string>;
   send(state: UpdateState): void;
+  settings: Pick<Settings, 'autoCheckUpdates' | 'skippedUpdateVersion'>;
+  saveSkippedVersion(version: string | null): void;
+  notify(version: string): void;
+  onManualUpdate(running: boolean, checkedAt?: number): void;
   quitForUpdate(): Promise<void>;
   log(line: string): void;
   now?: () => number;
@@ -35,9 +40,17 @@ type Outcome = { phase: 'up-to-date'; remoteVersion: string | null } | {
 interface UpdateRun {
   controller: AbortController;
   workDir: string | null;
+  checkedAt?: number;
 }
 
-const STARTABLE = new Set<UpdatePhase>(['idle', 'up-to-date', 'cancelled', 'error']);
+type Latest = Exclude<ParsedRelease, { kind: 'none' }> | { kind: 'current'; version: string | null };
+export type SilentResult =
+  | { kind: 'success'; checkedAt: number }
+  | { kind: 'incomplete' }
+  | { kind: 'failure'; resetAt?: number | null }
+  | { kind: 'skipped' };
+
+const STARTABLE = new Set<UpdatePhase>(['idle', 'available', 'up-to-date', 'cancelled', 'error']);
 const CANCELLABLE = new Set<UpdatePhase>(['checking', 'downloading', 'verifying', 'extracting']);
 const NO_RETRY = new Set<UpdateErrorCode>(['unsafe-dir', 'not-writable', 'redirect-blocked', 'dev-mode', 'rollback-failed']);
 const TRANSPORT_ERRORS: Record<Exclude<TransportErrorCode, 'aborted'>, UpdateErrorCode> = {
@@ -125,6 +138,10 @@ function parseResult(text: string): ApplyResult | null {
   return null;
 }
 
+function loggedVersion(v: string | null): string {
+  return v && /^v?\d+\.\d+\.\d+$/.test(v) ? v : '-';
+}
+
 function exceptionName(error: unknown): string {
   const name = error instanceof Error ? error.name : '';
   return /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) ? name : 'Error';
@@ -133,6 +150,9 @@ function exceptionName(error: unknown): string {
 export class UpdateService {
   private state: UpdateState;
   private run: UpdateRun | null = null;
+  private silent: AbortController | null = null;
+  private knownVersion: string | null = null;
+  private autoCheckUpdates: boolean;
   private readonly lifetime = new AbortController();
   private readonly resultFile: string;
   private readonly now: () => number;
@@ -140,6 +160,7 @@ export class UpdateService {
 
   constructor(private readonly deps: UpdateServiceDeps) {
     this.now = deps.now ?? Date.now;
+    this.autoCheckUpdates = deps.settings.autoCheckUpdates;
     this.resultFile = join(deps.dataDir, 'update-result.json');
     this.state = {
       supported: deps.driver.supported,
@@ -155,6 +176,8 @@ export class UpdateService {
       cancelledAfterDownload: false,
       lastResult: null,
       openedForFailure: false,
+      availableVersion: null,
+      skippedVersion: deps.settings.skippedUpdateVersion,
     };
   }
 
@@ -163,10 +186,90 @@ export class UpdateService {
     return { ...this.state, progress: progress && { ...progress }, lastResult: lastResult && { ...lastResult } };
   }
 
+  setAutoCheckUpdates(enabled: boolean): void {
+    this.autoCheckUpdates = enabled;
+    if (!enabled) this.abortSilent();
+    this.publishAvailability();
+  }
+
+  restoreKnownVersion(version: string | null): void {
+    const current = parseVersion(this.deps.appVersion);
+    const remote = version && parseVersion(version);
+    this.knownVersion = current && remote && compareVersions(remote, current) > 0 ? remote.join('.') : null;
+    const skipped = this.state.skippedVersion && parseVersion(this.state.skippedVersion);
+    if (this.knownVersion && remote && skipped && compareVersions(remote, skipped) > 0) {
+      this.setSkipped(null);
+      this.publish();
+      return;
+    }
+    this.publishAvailability();
+  }
+
+  skipVersion(version: string): UpdateState {
+    if (!version || version !== this.state.availableVersion) return this.getState();
+    this.setSkipped(version);
+    this.transition('idle', { targetVersion: null, remoteVersion: null, openedForFailure: false, lastResult: null });
+    return this.getState();
+  }
+
+  clearSkippedVersion(): UpdateState {
+    if (this.state.skippedVersion !== null) {
+      this.setSkipped(null);
+      this.publish();
+    }
+    return this.getState();
+  }
+
+  private setSkipped(version: string | null): void {
+    this.state.skippedVersion = version;
+    this.deps.saveSkippedVersion(version);
+  }
+
+  private abortSilent(): void {
+    this.silent?.abort();
+    this.silent = null;
+  }
+
+  async checkSilently(): Promise<SilentResult> {
+    if (!this.autoCheckUpdates || !this.state.supported || this.lifetime.signal.aborted ||
+        this.silent || this.run || !STARTABLE.has(this.state.phase)) return { kind: 'skipped' };
+    const controller = new AbortController();
+    this.silent = controller;
+    try {
+      const result = await this.fetchAndParseLatest(controller.signal);
+      controller.signal.throwIfAborted();
+      if (result.kind === 'error') {
+        this.deps.log(`检查更新 silent error=${result.code}`);
+        // 附件可能仍在上传，暂时没有可更新版本。撤下标记，等补查，不写成功记录。
+        if (result.code === 'no-asset') {
+          this.restoreKnownVersion(null);
+          return { kind: 'incomplete' };
+        }
+        return { kind: 'failure' };
+      }
+      const checkedAt = this.recordCheck(result);
+      this.deps.log(`检查更新 silent ${result.kind} version=${loggedVersion(this.knownVersion)}`);
+      // 只有这里发出弹卡请求。恢复记录、恢复提醒、重新打开开关只同步标记。
+      if (this.state.availableVersion) this.deps.notify(this.state.availableVersion);
+      return { kind: 'success', checkedAt };
+    } catch (error) {
+      if (controller.signal.aborted) return { kind: 'skipped' };
+      if (error instanceof TransportError) {
+        this.deps.log(`检查更新 silent error=${error.code}`);
+        if (error.code === 'rate-limited') return { kind: 'failure', resetAt: error.resetAt };
+      } else this.logException('silent', error);
+      return { kind: 'failure' };
+    } finally {
+      if (this.silent === controller) this.silent = null;
+    }
+  }
+
   start(): UpdateState {
     if (!this.state.supported || this.lifetime.signal.aborted || this.run || !STARTABLE.has(this.state.phase)) {
       return this.getState();
     }
+    this.abortSilent();
+    this.deps.onManualUpdate(true);
     const run = { controller: new AbortController(), workDir: null };
     this.run = run;
     this.transition('checking', { targetVersion: null, remoteVersion: null, openedForFailure: false });
@@ -181,6 +284,9 @@ export class UpdateService {
   }
 
   async onStartup(env: NodeJS.ProcessEnv): Promise<boolean> {
+    const current = parseVersion(this.deps.appVersion);
+    const skipped = this.state.skippedVersion && parseVersion(this.state.skippedVersion);
+    if (current && skipped && compareVersions(current, skipped) >= 0) this.setSkipped(null);
     const result = await this.readResult();
     if (this.state.supported && env['TOKENDOCK_UPDATE_VERIFY_TOKEN'] === undefined) {
       void this.deps.driver.cleanupStale(this.deps.appDir, this.deps.dataDir)
@@ -223,6 +329,7 @@ export class UpdateService {
 
   dispose(): void {
     this.lifetime.abort();
+    this.abortSilent();
     this.cancel();
     const run = this.run;
     if (!run?.workDir || this.state.phase === 'applying') return;
@@ -267,29 +374,53 @@ export class UpdateService {
     } else if (outcome?.phase === 'up-to-date') {
       this.transition('up-to-date', { remoteVersion: outcome.remoteVersion });
     }
+    if (outcome || run.controller.signal.aborted) this.deps.onManualUpdate(false, run.checkedAt);
   }
 
-  private async prepareAndLaunch(run: UpdateRun): Promise<Outcome | undefined> {
-    const { appDir, appVersion, dataDir, isPackaged, driver } = this.deps;
-    const { signal } = run.controller;
+  private async fetchAndParseLatest(signal: AbortSignal): Promise<Latest> {
+    const { appVersion, driver } = this.deps;
     signal.throwIfAborted();
     const response = await this.deps.fetchLatestRelease(appVersion, signal);
     signal.throwIfAborted();
-    if (response.kind === 'not-found') return { phase: 'up-to-date', remoteVersion: null };
+    if (response.kind === 'not-found') return { kind: 'current', version: null };
     const parsed = parseLatestRelease(response.json, driver.assetName);
-    if (parsed.kind === 'none') return { phase: 'up-to-date', remoteVersion: null };
+    if (parsed.kind === 'none') return { kind: 'current', version: null };
 
     const version = parsed.kind === 'release' ? parsed.release.version : parsed.version;
     const current = parseVersion(appVersion);
     const remote = version === null ? null : parseVersion(version);
     if (current && remote && compareVersions(remote, current) <= 0) {
-      return { phase: 'up-to-date', remoteVersion: version };
+      return { kind: 'current', version };
     }
+    if (parsed.kind === 'error') return parsed;
+    if (!current || !remote) return { kind: 'error', code: 'bad-release', version: null };
+    return parsed;
+  }
+
+  private recordCheck(result: Exclude<Latest, { kind: 'error' }>): number {
+    const lastCheckedAt = this.now();
+    const latestVersion = result.kind === 'release' ? result.release.version : null;
+    try {
+      writeCheckRecord(this.deps.dataDir, { lastCheckedAt, latestVersion });
+    } catch (error) {
+      this.logException('record', error);
+    }
+    this.restoreKnownVersion(latestVersion);
+    return lastCheckedAt;
+  }
+
+  private async prepareAndLaunch(run: UpdateRun): Promise<Outcome | undefined> {
+    const { appDir, appVersion, dataDir, isPackaged, driver } = this.deps;
+    const { signal } = run.controller;
+    const parsed = await this.fetchAndParseLatest(signal);
+    signal.throwIfAborted();
     if (parsed.kind === 'error') {
+      if (parsed.code === 'no-asset') this.restoreKnownVersion(null);
       this.state.targetVersion = parsed.version;
       return { phase: 'error', errorCode: parsed.code };
     }
-    if (!current || !remote) return { phase: 'error', errorCode: 'bad-release' };
+    run.checkedAt = this.recordCheck(parsed);
+    if (parsed.kind === 'current') return { phase: 'up-to-date', remoteVersion: parsed.version };
 
     const { release } = parsed;
     this.state.targetVersion = release.version;
@@ -409,7 +540,6 @@ export class UpdateService {
       canRetry: false, showDownloadPage: false, cancelledAfterDownload: false, ...changes,
     };
     const { currentVersion, remoteVersion, targetVersion, progress, errorCode, lastResult } = this.state;
-    const loggedVersion = (v: string | null) => v && /^v?\d+\.\d+\.\d+$/.test(v) ? v : '-';
     const fields = [phase, `current=${loggedVersion(currentVersion)}`];
     if (targetVersion) fields.push(`target=${loggedVersion(targetVersion)}`);
     if (remoteVersion) fields.push(`remote=${loggedVersion(remoteVersion)}`);
@@ -420,7 +550,27 @@ export class UpdateService {
     this.publish();
   }
 
+  private availableVersion(): string | null {
+    return this.state.supported && this.autoCheckUpdates && STARTABLE.has(this.state.phase) &&
+      this.knownVersion !== this.state.skippedVersion ? this.knownVersion : null;
+  }
+
+  private publishAvailability(): void {
+    if (this.state.availableVersion !== this.availableVersion()) this.publish();
+  }
+
   private publish(): void {
+    const version = this.availableVersion();
+    this.state.availableVersion = version;
+    const { phase } = this.state;
+    if (version && (phase === 'idle' || phase === 'up-to-date' || phase === 'available')) {
+      this.state.phase = 'available';
+      this.state.targetVersion = version;
+      this.state.remoteVersion = null;
+    } else if (!version && phase === 'available') {
+      this.state.phase = 'idle';
+      this.state.targetVersion = null;
+    }
     if (!this.lifetime.signal.aborted) this.deps.send(this.getState());
   }
 
