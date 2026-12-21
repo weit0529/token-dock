@@ -8,6 +8,7 @@ import { TransportError, type TransportErrorCode } from '../../../src/main/net/u
 import type { PlatformUpdateDriver, PreflightFailure } from '../../../src/main/update/driver';
 import { readCheckRecord } from '../../../src/main/update/check-record';
 import { rawFs, rawRmSync } from '../../../src/main/update/raw-fs';
+import { UpdateScheduler } from '../../../src/main/update/scheduler';
 import { UpdateService, type UpdateServiceDeps } from '../../../src/main/update/service';
 import type { UpdateState } from '../../../src/shared/contracts';
 
@@ -46,6 +47,19 @@ const release: ReleaseInfo = {
   },
 };
 const okResult = { from: currentVersion, to: targetVersion, ok: true, code: null, at: '2026-12-06T15:06:00.1234567Z' };
+
+async function useRealReleaseParser() {
+  const actual = await vi.importActual<typeof import('../../../src/core/update/release')>('../../../src/core/update/release');
+  vi.mocked(parseLatestRelease).mockImplementation(actual.parseLatestRelease);
+}
+
+function releaseJson(version: string) {
+  const tag = 'v' + version;
+  const assets = [release.zip, release.sha256].map(({ name, size }) => ({
+    name, size, browser_download_url: ASSET_DOWNLOAD_PREFIX + tag + '/' + name,
+  }));
+  return { tag_name: tag, draft: false, prerelease: false, assets };
+}
 
 beforeEach(() => {
   vi.mocked(rawFs.rm).mockClear();
@@ -599,12 +613,10 @@ it.each([
 it('静默检查只查正式版，不下载；完整附件才提醒，缺附件撤标记但不进冷却', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, driver, advanceTime } = await setup(dir.path);
-  const actual = await vi.importActual<typeof import('../../../src/core/update/release')>('../../../src/core/update/release');
-  vi.mocked(parseLatestRelease).mockImplementation(actual.parseLatestRelease);
-  const assets = [release.zip, release.sha256].map(({ name, url, size }) => ({ name, size, browser_download_url: url }));
-  const json = { tag_name: release.tag, draft: false, prerelease: false, assets };
+  await useRealReleaseParser();
+  const json = releaseJson(targetVersion);
   deps.fetchLatestRelease.mockResolvedValue({ kind: 'json', json });
-  for (const asset of assets) {
+  for (const asset of json.assets) {
     deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: { ...json, assets: [asset] } });
     expect(await service.checkSilently()).toEqual({ kind: 'incomplete' });
     expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null });
@@ -621,9 +633,52 @@ it('静默检查只查正式版，不下载；完整附件才提醒，缺附件�
   deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: { ...json, assets: [] } });
   await service.checkSilently();
   expect(service.getState()).toMatchObject({ phase: 'idle', availableVersion: null, targetVersion: null });
-  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: targetVersion });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: null });
   expect(deps.downloadFile).not.toHaveBeenCalled();
   expect(driver.preflight).not.toHaveBeenCalled();
+});
+
+it.each(['静默', '手动'])('%s检查确认缺少 .sha256 后，冷却期内重启不再恢复旧标记', async (mode) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase, advanceTime } = await setup(dir.path, '0.7.1');
+  await useRealReleaseParser();
+  const json = releaseJson('0.7.2');
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json });
+  await service.checkSilently();
+  expect(service.getState().availableVersion).toBe('0.7.2');
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: now, latestVersion: '0.7.2' });
+  advanceTime(60_000);
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: { ...json, assets: json.assets.slice(0, 1) } });
+  if (mode === '手动') {
+    service.start();
+    expect(await atPhase('error')).toMatchObject({ errorCode: 'no-asset', targetVersion: '0.7.2' });
+  } else {
+    expect(await service.checkSilently()).toEqual({ kind: 'incomplete' });
+  }
+  expect(service.getState().availableVersion).toBeNull();
+  service.dispose();
+
+  vi.useFakeTimers({ now: deps.now() + 60_000 });
+  const restarted = new UpdateService({ ...deps, now: Date.now });
+  const scheduler = new UpdateScheduler({
+    service: restarted, now: Date.now, log: deps.log,
+    setTimer(callback, ms) {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
+  });
+  try {
+    const record = readCheckRecord(deps.dataDir);
+    scheduler.start({ record, enabled: true, packaged: true, loopback: false, verifying: false, openedForFailure: false });
+    expect(restarted.getState()).toMatchObject({ phase: 'idle', targetVersion: null, availableVersion: null });
+    expect(record).toEqual({ lastCheckedAt: now, latestVersion: null });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deps.fetchLatestRelease).toHaveBeenCalledTimes(2);
+    expect(deps.notify).toHaveBeenCalledTimes(1);
+  } finally {
+    scheduler.dispose();
+    vi.useRealTimers();
+  }
 });
 
 it.each(['404', '草稿或预发布', '同版', '本机更高'])('静默和手动查到%s都清标记、记录成功时间', async (which) => {
@@ -726,6 +781,52 @@ it('跳过更高版本后 GitHub 退回较低的新版本：仍不标、不弹�
   expect(deps.notify).not.toHaveBeenCalled();
 });
 
+it.each(['cancelled', 'error'] as const)('查到版本号前 %s，静默检查成功后依次显示两个新版本', async (phase) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, '0.7.1');
+  await useRealReleaseParser();
+  if (phase === 'error') deps.fetchLatestRelease.mockRejectedValueOnce(new TransportError('network', 'synthetic'));
+  service.start();
+  if (phase === 'cancelled') service.cancel();
+  expect(await atPhase(phase)).toMatchObject({ targetVersion: null });
+
+  for (const version of ['0.7.2', '0.7.3']) {
+    deps.send.mockClear();
+    deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: releaseJson(version) });
+    await service.checkSilently();
+    expect(deps.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      phase: 'available', targetVersion: version, availableVersion: version, message: null, errorCode: null,
+      showDownloadPage: false, canRetry: false, cancelledAfterDownload: false,
+    }));
+  }
+});
+
+it('缓存 0.7.2 时手动查到 0.7.3 的 zip 大小不合法，广播本次错误，只有静默检查成功才能清掉', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, '0.7.1');
+  await useRealReleaseParser();
+  service.restoreKnownVersion('0.7.2');
+  expect(service.getState().availableVersion).toBe('0.7.2');
+  const json = releaseJson('0.7.3');
+  json.assets[0]!.size = 0;
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json });
+  deps.send.mockClear();
+  service.start();
+  const failed = await atPhase('error');
+  expect(deps.send.mock.calls.map(([state]) => state.phase)).toEqual(['checking', 'error']);
+  expect(deps.send.mock.lastCall![0]).toMatchObject({
+    phase: 'error', targetVersion: '0.7.3', errorCode: 'bad-release', message: badReleaseMessage, showDownloadPage: true,
+  });
+  service.setAutoCheckUpdates(false);
+  service.setAutoCheckUpdates(true);
+  expect(service.getState()).toEqual(failed);
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: releaseJson('0.7.2') });
+  await service.checkSilently();
+  expect(deps.send.mock.lastCall![0]).toMatchObject({
+    phase: 'available', targetVersion: '0.7.2', availableVersion: '0.7.2', errorCode: null, message: null, showDownloadPage: false,
+  });
+});
+
 it.each(['cancelled', 'error'] as const)('%s后又查到另一个新版本：换成「发现新版本」，跳过的是看得见的那个（第 24 轮验收判卷第 3 条）', async (phase) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase } = await setup(dir.path);
@@ -740,13 +841,14 @@ it.each(['cancelled', 'error'] as const)('%s后又查到另一个新版本：换
   });
 });
 
-it.each(['cancelled', 'error'] as const)('手动更新%s后保留原说明和标记，跳过才清空出错字段', async (phase) => {
+it.each(['cancelled', 'error'] as const)('手动更新%s后静默查到同版保留原说明和标记，跳过才清空出错字段', async (phase) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, '0.3.2');
   deps.downloadFile.mockRejectedValueOnce(new TransportError(phase === 'error' ? 'network' : 'aborted', 'synthetic'));
   service.start();
   const state = await atPhase(phase);
-  expect(state).toMatchObject({ availableVersion: targetVersion, skippedVersion: null, canRetry: true, showDownloadPage: true });
+  expect(state).toMatchObject({ targetVersion, availableVersion: targetVersion, skippedVersion: null, canRetry: true, showDownloadPage: true });
+  if (phase === 'error') expect(state).toMatchObject({ errorCode: 'network', message: expect.stringContaining('连不上 GitHub') });
   expect(deps.saveSkippedVersion).toHaveBeenCalledWith(null);
   expect(deps.notify).not.toHaveBeenCalled();
   deps.fetchLatestRelease.mockRejectedValueOnce(new TransportError('network', 'synthetic'));
@@ -754,7 +856,7 @@ it.each(['cancelled', 'error'] as const)('手动更新%s后保留原说明和标
   await service.checkSilently();
   expect(service.getState()).toEqual(state);
   expect(deps.send).not.toHaveBeenCalled();
-  await service.checkSilently();
+  expect(await service.checkSilently()).toMatchObject({ kind: 'success' });
   expect(service.getState()).toEqual(state);
   expect(service.skipVersion(targetVersion)).toMatchObject({
     phase: 'idle', message: null, errorCode: null, progress: null, targetVersion: null, availableVersion: null,

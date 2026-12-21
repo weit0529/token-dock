@@ -19,6 +19,7 @@ import { readCheckRecord } from './update/check-record';
 import { openReleasePage } from './update/open-release-page';
 import { UpdateScheduler, parseTestSchedule } from './update/scheduler';
 import { UpdateService } from './update/service';
+import { isSessionLocked } from './win32/ffi';
 import { createWin32UpdateDriver } from './win32/updater';
 import { WindowManager } from './window-manager';
 
@@ -197,6 +198,8 @@ function watchPower(): void {
   powerMonitor.on('resume', () => updatePower(() => { systemSuspended = false; }));
   powerMonitor.on('lock-screen', () => updatePower(() => { screenLocked = true; }));
   powerMonitor.on('unlock-screen', () => updatePower(() => { screenLocked = false; }));
+  // 启动前已锁屏时补一次通知，让窗口管理器也能在漏掉解锁事件时复查会话。
+  if (isSessionLocked() === true) powerMonitor.emit('lock-screen');
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
@@ -525,7 +528,7 @@ handle(IPC.openReleasePage, (e) => {
 });
 handle(IPC.skipUpdateVersion, (e, version) => {
   if (!updateDriver.supported || !(wm.isSettingsSender(e.sender) || wm.isNotifySender(e.sender)) ||
-      typeof version !== 'string' || !parseVersion(version) || version !== updater.getState().availableVersion) throw new Error('拒绝');
+      typeof version !== 'string' || !parseVersion(version)) throw new Error('拒绝');
   return updater.skipVersion(version);
 });
 handle(IPC.unskipUpdateVersion, (e) => {
@@ -606,10 +609,10 @@ app.whenReady().then(async () => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
+  watchPower();
   const openForFailure = await updater.onStartup(process.env);
   if (quitting) return;
   if (openForFailure) wm.openSettings();
-  watchPower();
   startCore();
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
@@ -617,6 +620,7 @@ app.whenReady().then(async () => {
   if (process.platform !== 'darwin') tray.on('click', () => wm.openSettings());
   // 避免 macOS 首次启动或开机自启时触发的 activate 把设置窗口弹出来；启动完成后用户再次打开应用再响应
   setTimeout(() => { readyForActivate = true; }, 1_000);
+  scheduler?.setActive(!systemSuspended && !screenLocked);
   scheduler?.start({
     record: readCheckRecord(dataDir),
     enabled: store.get().autoCheckUpdates,

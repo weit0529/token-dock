@@ -5,7 +5,7 @@ import { MAC_ARM64_ASSET, compareVersions, parseLatestRelease, parseSha256File, 
 import { ZipError } from '../../core/update/zip-extract';
 import type { Settings, UpdateErrorCode, UpdatePhase, UpdateState } from '../../shared/contracts';
 import { TransportError, type TransportErrorCode } from '../net/update-transport';
-import { writeCheckRecord } from './check-record';
+import { readCheckRecord, writeCheckRecord, type CheckRecord } from './check-record';
 import type { ApplyConfig, PlatformUpdateDriver, PreflightFailure } from './driver';
 import { rawFs, rawRmSync } from './raw-fs';
 
@@ -193,16 +193,20 @@ export class UpdateService {
   }
 
   restoreKnownVersion(version: string | null): void {
+    if (this.setKnownVersion(version)) this.publish();
+  }
+
+  // 先更新版本和跳过记录，返回是否需要广播。静默检查还要在同一次广播前确定布局。
+  private setKnownVersion(version: string | null): boolean {
     const current = parseVersion(this.deps.appVersion);
     const remote = version && parseVersion(version);
     this.knownVersion = current && remote && compareVersions(remote, current) > 0 ? remote.join('.') : null;
     const skipped = this.state.skippedVersion && parseVersion(this.state.skippedVersion);
     if (this.knownVersion && remote && skipped && compareVersions(remote, skipped) > 0) {
       this.setSkipped(null);
-      this.publish();
-      return;
+      return true;
     }
-    this.publishAvailability();
+    return this.state.availableVersion !== this.availableVersion();
   }
 
   skipVersion(version: string): UpdateState {
@@ -240,14 +244,21 @@ export class UpdateService {
       controller.signal.throwIfAborted();
       if (result.kind === 'error') {
         this.deps.log(`检查更新 silent error=${result.code}`);
-        // 附件可能仍在上传，暂时没有可更新版本。撤下标记，等补查，不写成功记录。
         if (result.code === 'no-asset') {
-          this.restoreKnownVersion(null);
+          this.clearIncompleteRelease();
           return { kind: 'incomplete' };
         }
         return { kind: 'failure' };
       }
-      const checkedAt = this.recordCheck(result);
+      const { checkedAt, changed } = this.recordCheck(result);
+      const { phase, targetVersion } = this.state;
+      const available = this.availableVersion();
+      // 只有本次静默检查确认了新版本，才能替换无目标或其他版本的取消、出错说明。
+      if (available && (phase === 'cancelled' || phase === 'error') && targetVersion !== available) {
+        this.transition('available', { targetVersion: available, remoteVersion: null });
+      } else if (changed) {
+        this.publish();
+      }
       this.deps.log(`检查更新 silent ${result.kind} version=${loggedVersion(this.knownVersion)}`);
       // 只有这里发出弹卡请求。恢复记录、恢复提醒、重新打开开关只同步标记。
       if (this.state.availableVersion) this.deps.notify(this.state.availableVersion);
@@ -397,16 +408,26 @@ export class UpdateService {
     return parsed;
   }
 
-  private recordCheck(result: Exclude<Latest, { kind: 'error' }>): number {
-    const lastCheckedAt = this.now();
-    const latestVersion = result.kind === 'release' ? result.release.version : null;
+  private saveRecord(record: CheckRecord): void {
     try {
-      writeCheckRecord(this.deps.dataDir, { lastCheckedAt, latestVersion });
+      writeCheckRecord(this.deps.dataDir, record);
     } catch (error) {
       this.logException('record', error);
     }
-    this.restoreKnownVersion(latestVersion);
-    return lastCheckedAt;
+  }
+
+  private recordCheck(result: Exclude<Latest, { kind: 'error' }>) {
+    const checkedAt = this.now();
+    const latestVersion = result.kind === 'release' ? result.release.version : null;
+    this.saveRecord({ lastCheckedAt: checkedAt, latestVersion });
+    return { checkedAt, changed: this.setKnownVersion(latestVersion) };
+  }
+
+  private clearIncompleteRelease(): void {
+    // 附件可能仍在上传。撤下重启时会恢复的标记，保留上次成功时间和补查安排。
+    const { lastCheckedAt, latestVersion } = readCheckRecord(this.deps.dataDir);
+    if (latestVersion !== null) this.saveRecord({ lastCheckedAt, latestVersion: null });
+    this.restoreKnownVersion(null);
   }
 
   private async prepareAndLaunch(run: UpdateRun): Promise<Outcome | undefined> {
@@ -415,11 +436,13 @@ export class UpdateService {
     const parsed = await this.fetchAndParseLatest(signal);
     signal.throwIfAborted();
     if (parsed.kind === 'error') {
-      if (parsed.code === 'no-asset') this.restoreKnownVersion(null);
+      if (parsed.code === 'no-asset') this.clearIncompleteRelease();
       this.state.targetVersion = parsed.version;
       return { phase: 'error', errorCode: parsed.code };
     }
-    run.checkedAt = this.recordCheck(parsed);
+    const { checkedAt, changed } = this.recordCheck(parsed);
+    run.checkedAt = checkedAt;
+    if (changed) this.publish();
     if (parsed.kind === 'current') return { phase: 'up-to-date', remoteVersion: parsed.version };
 
     const { release } = parsed;
@@ -564,10 +587,7 @@ export class UpdateService {
     const version = this.availableVersion();
     this.state.availableVersion = version;
     const { phase } = this.state;
-    // 取消、出错后又查到另一个新版本：换成「发现新版本」，免得说明写旧版本、「跳过此版本」却跳过新的（第 24 轮验收）
-    const stale = (phase === 'cancelled' || phase === 'error') && this.state.targetVersion !== null && this.state.targetVersion !== version;
-    if (version && (phase === 'idle' || phase === 'up-to-date' || phase === 'available' || stale)) {
-      if (stale) Object.assign(this.state, { errorCode: null, message: null, showDownloadPage: false, canRetry: false, cancelledAfterDownload: false });
+    if (version && (phase === 'idle' || phase === 'up-to-date' || phase === 'available')) {
       this.state.phase = 'available';
       this.state.targetVersion = version;
       this.state.remoteVersion = null;
