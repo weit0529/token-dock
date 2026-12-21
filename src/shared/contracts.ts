@@ -439,7 +439,7 @@ export interface UpdateState {
    * 要显示标记的版本（第 24 轮 R-044）：自动检查开着、记下的新版本比本机新、不等于跳过的版本、
    * 一键更新不在进行中（checking 到 applying）时是那个版本号，否则 null。
    * 和 InitialState.updateAvailable、onUpdateAvailable 广播的是同一个值。phase 为 available 时 targetVersion 等于它；
-   * 设置在 cancelled、error 布局里据此多给一个「跳过此版本」。
+   * 设置在 cancelled、error 布局里据此多给一个「跳过 x.y.z」。
    */
   availableVersion: string | null;
   /** 跳过的版本（同 Settings.skippedUpdateVersion）；设置据此显示「已跳过 x.y.z」和「恢复提醒」。 */

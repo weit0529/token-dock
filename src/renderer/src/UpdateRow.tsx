@@ -4,7 +4,7 @@
 // 「重试」「打开下载页面」并排放在说明下面。当前平台不支持自动更新时（supported 为 false）整节不显示。
 // 第 24 轮（design/24-update-notify/draft-2、decisions-1.md）：加小标题「更新」和两个开关（自动检查、提醒）；
 // 自动检查查到新版本时版本行写「发现新版本」、主按钮「立即更新」、下面「跳过此版本」；跳过后显示「已跳过」和「恢复提醒」；
-// 取消、出错布局里还有没跳过的新版本时多一个「跳过此版本」。打开设置时「更新」一节怎么处理（reveal）由设置页传进来。
+// 取消、出错布局里还有没跳过的新版本时多一个「跳过 x.y.z」。打开设置时「更新」一节怎么处理（reveal）由设置页传进来。
 import { useEffect, useRef, useState } from 'react';
 import type { Settings, UpdateReveal, UpdateState } from '@shared/contracts';
 import { api } from './state';
@@ -28,16 +28,25 @@ export const notifyHint = (auto: boolean, platform: string | undefined): string 
 /** 已跳过、平时（idle）且不是刚更新完：显示「已跳过 x.y.z」和「恢复提醒」 */
 export const showSkipped = (s: UpdateState): boolean => s.phase === 'idle' && !!s.skippedVersion && !s.lastResult?.ok;
 
-/** 「恢复提醒」：平时、取消、出错后都能撤回跳过（R-046，审查第 1 轮第 2 条）；还有更高的新版本时不给 */
+/**
+ * 「恢复提醒」：平时、已是最新、取消、出错后都能撤回跳过（R-046，审查第 1 轮第 2 条、第 2 轮第 2 条）；还有更高的新版本时不给。
+ * 启动时会清掉不高于当前版本的跳过记录，所以「已是最新」时还留着的一定是更高的版本（比如仓库撤回后又重发）
+ */
 export const canRestore = (s: UpdateState): boolean =>
-  (s.phase === 'idle' || s.phase === 'cancelled' || s.phase === 'error') && !!s.skippedVersion && !s.availableVersion && !s.lastResult?.ok;
+  (s.phase === 'idle' || s.phase === 'up-to-date' || s.phase === 'cancelled' || s.phase === 'error') &&
+  !!s.skippedVersion && !s.availableVersion && !s.lastResult?.ok;
 /**
  * 「跳过此版本」：「发现新版本」、取消、出错布局都给（decisions-1.md 第 3 条）。取消、出错的是另一个版本时不给，
  * 免得说明写的是 0.7.3 出错、按钮却跳过 0.7.2（审查第 1 轮第 3 条）
  */
 export const canSkip = (s: UpdateState): boolean => !!s.availableVersion && (s.phase === 'available' ||
   ((s.phase === 'cancelled' || s.phase === 'error') && (!s.targetVersion || s.targetVersion === s.availableVersion)));
-/** 平时说明里已经写了「已跳过 x.y.z」；取消、出错时说明写的是原因，按钮自己带上版本号 */
+/**
+ * 「发现新版本」的说明里写了版本号，按钮叫「跳过此版本」；取消、出错时说明写的是原因，
+ * 而且手动更新可能中途换成了更高的版本，按钮自己带上版本号，免得跳过用户没看到的版本（审查第 2 轮第 1 条）
+ */
+export const skipLabel = (s: UpdateState): string => (s.phase === 'available' ? '跳过此版本' : `跳过 ${s.availableVersion ?? ''}`);
+/** 平时说明里已经写了「已跳过 x.y.z」；别的布局说明写的是原因或结果，按钮自己带上版本号 */
 export const restoreLabel = (s: UpdateState): string => (s.phase === 'idle' ? '恢复提醒' : `恢复 ${s.skippedVersion ?? ''} 的提醒`);
 
 /** 说明文字：数字部分包在 .num 里（等宽，进度跳动时不抖）；auto = 自动检查开着没有 */
@@ -303,7 +312,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
         <div className="more">
           {retry && <button className="btn small" onClick={() => void api.startUpdate().then(setS, () => undefined)}>重试</button>}
           {pageBtn && <button className="btn small" aria-label="打开下载页面（用浏览器打开）" onClick={openPage}>打开下载页面</button>}
-          {skipBtn && <button className="btn small" onClick={skip}>跳过此版本</button>}
+          {skipBtn && <button className="btn small" onClick={skip}>{skipLabel(s)}</button>}
           {restoreBtn && <button className="btn small" data-k="restore" onClick={unskip}>{restoreLabel(s)}</button>}
         </div>
       )}
