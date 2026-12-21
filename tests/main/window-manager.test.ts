@@ -409,6 +409,49 @@ describe('新版本提醒', () => {
     wm.dispose();
   });
 
+  it.skipIf(process.platform !== 'win32').each([
+    { event: '收到齿轮位置后对齐齿轮', gear: { x: 960, y: 12, width: 32, height: 32 }, right: 960 + 32 + 12 },
+    { event: '等满 1 秒仍无位置就靠右显示', gear: null, right: 1600 - 8 },
+  ])('从竖条悬浮切到顶部停靠，先隐藏提醒卡，$event', async ({ gear, right }) => {
+    const primary = { ...display, scaleFactor: 1 };
+    activeDisplays = [primary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.reportGearRect(anchor);
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+
+    wm.updateSettings({ orientation: 'top', layer: 'appbar' });
+    expect(win.isVisible()).toBe(false);
+    wm.reportContentSize(dock.webContents as never, { width: 1600, height: 56, key: 'top/appbar' });
+    vi.advanceTimersByTime(999);
+    expect(win.isVisible()).toBe(false);
+    if (gear) wm.reportGearRect(gear);
+    else vi.advanceTimersByTime(1);
+    expect(win.isVisible()).toBe(true);
+    expectWindowBoundsOn(win, { x: right - 288, y: 64, width: 288, height: 160 }, primary);
+    wm.dispose();
+  });
+
+  it('已挂起的提醒换向后也等齿轮，期间取消不影响下一次直接弹出', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.setUpdateAvailable(version);
+    wm.showUpdateNotify(version);
+    const win = ready(ctx);
+    wm.hoverEnter('claude', anchor);
+    expect(win.isVisible()).toBe(false);
+    wm.updateSettings({ orientation: 'top' });
+    wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    expect(win.isVisible()).toBe(false);
+    wm.hideUpdateNotify();
+    wm.showUpdateNotify(version);
+    expectWindowBounds(ready(ctx), { x: 762, y: 72, width: 288, height: 160 });
+    wm.dispose();
+  });
+
   it('换向和调整齿轮位置时重算；副屏异 DPI 定位及拔屏回落', async () => {
     const ctx = await createAutohideManager();
     const { wm, dock } = ctx;
@@ -418,6 +461,10 @@ describe('新版本提醒', () => {
     wm.updateSettings({ orientation: 'top' });
     expect(win.isVisible()).toBe(false);
     wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    expect(win.isVisible()).toBe(false);
+    cursor = { x: 800, y: 32 }; // 等齿轮位置时让小条保持展开
+    vi.advanceTimersByTime(1000);
+    expect(win.isVisible()).toBe(true);
     expectWindowBounds(win, { x: 762, y: 72, width: 288, height: 160 });
     wm.reportGearRect({ x: 410, y: 12, width: 32, height: 32 });
     expectWindowBounds(win, { x: 716, y: 72, width: 288, height: 160 });
@@ -469,6 +516,23 @@ describe('新版本提醒', () => {
     settings.setBounds({ ...settings.getBounds(), y: 400 });
     wm.reportContentSize(settings.webContents as never, { width: 440, height: 700, key: 'settings' });
     expect(settings.getBounds()).toMatchObject({ y: wa.height - 8 - 700, height: 700 });
+    wm.dispose();
+  });
+
+  it('设置窗口从主屏移到上方副屏后，长高时按副屏工作区限高并往上挪', async () => {
+    const workArea = { x: 0, y: -760, width: 1280, height: 720 };
+    activeDisplays = [display, { bounds: { x: 0, y: -800, width: 1280, height: 800 }, workArea, scaleFactor: 1 }];
+    const { wm, views } = await createAutohideManager();
+    wm.openSettings();
+    const settings = views.get('settings')!;
+    const resize = (height: number) => wm.reportContentSize(settings.webContents as never, { width: 440, height, key: 'settings' });
+    resize(500);
+    expect(settings.getBounds()).toMatchObject({ y: 230, height: 500 });
+    settings.setBounds({ ...settings.getBounds(), x: 100, y: -560 });
+    resize(600);
+    expect(settings.getBounds()).toMatchObject({ x: 100, y: workArea.y + workArea.height - 8 - 600, height: 600 });
+    resize(900);
+    expect(settings.getBounds()).toMatchObject({ x: 100, y: workArea.y + 8, height: workArea.height - 16 });
     wm.dispose();
   });
 });
