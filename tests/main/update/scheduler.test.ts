@@ -194,6 +194,19 @@ it.each([
   expect(checkSilently).toHaveBeenCalledTimes(3);
 });
 
+it('缓存的版本缺附件，5 分钟后只补查一次，再缺附件仍按上次成功的周期查', async () => {
+  const { checkSilently } = setup({ record: { lastCheckedAt: start - 8 * HOUR, latestVersion: '0.7.2' } });
+  checkSilently.mockResolvedValue({ kind: 'incomplete' });
+  await advance(30_000 + 300_000 - 1);
+  expect(checkSilently).toHaveBeenCalledTimes(1);
+  await advance(1);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  await advance(16 * HOUR - 30_000 - 300_000 - 1);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(checkSilently).toHaveBeenCalledTimes(3);
+});
+
 it('补查成功重新计算周期；关开关再开不会把失败记进冷却', async () => {
   const { scheduler, checkSilently } = setup();
   checkSilently.mockResolvedValueOnce({ kind: 'failure' }).mockResolvedValueOnce({ kind: 'failure' });

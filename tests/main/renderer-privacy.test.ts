@@ -62,6 +62,7 @@ const app = Object.assign(new EventEmitter(), {
   whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
+let sessionLocked = false;
 const getSystemIdleState = vi.fn(() => 'locked');
 const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState, getSystemIdleTime: () => 0 });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
@@ -110,7 +111,7 @@ vi.mock('../../src/main/settings-store', () => ({
 }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false, isTransparencyEnabled: () => true }));
-vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1), isSessionLocked: () => false }));
+vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1), isSessionLocked: () => sessionLocked }));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/win32/updater', () => ({
@@ -144,6 +145,7 @@ beforeEach(() => {
   mockSettings = DEFAULT_SETTINGS;
   unsupportedUpdates = false;
   simulateSupported = false;
+  sessionLocked = false;
   vi.mocked(fetchLatestRelease).mockReset();
   vi.mocked(readCheckRecord).mockReset();
   getSystemIdleState.mockReset().mockReturnValue('locked');
@@ -669,14 +671,14 @@ it('不支持自动更新的平台仍返回状态，设置窗口也不能开始�
   await startMain(true);
   openFrom(windowFor('dock'), IPC.openSettings);
   const { webContents } = windowFor('settings');
-  function invoke(channel: string) {
+  function invoke(channel: string, ...args: unknown[]) {
     const listener = handle.mock.calls.find(([name]) => name === channel)![1];
-    return listener({ sender: webContents, senderFrame: webContents.mainFrame });
+    return listener({ sender: webContents, senderFrame: webContents.mainFrame }, ...args);
   }
   expect(invoke(IPC.getUpdateState)).toMatchObject({ supported: false, phase: 'idle' });
   expect(() => invoke(IPC.startUpdate)).toThrow('拒绝');
   expect(() => invoke(IPC.cancelUpdate)).toThrow('拒绝');
-  expect(() => invoke(IPC.skipUpdateVersion)).toThrow('拒绝');
+  expect(() => invoke(IPC.skipUpdateVersion, '0.7.1')).toThrow('拒绝');
   expect(() => invoke(IPC.unskipUpdateVersion)).toThrow('拒绝');
   await vi.advanceTimersByTimeAsync(2 * 86_400_000);
   expect(readCheckRecord).not.toHaveBeenCalled();
@@ -766,8 +768,16 @@ describe('自动检查、标记和提醒窗口的 IPC', () => {
     expect(notify.isDestroyed()).toBe(false);
     for (const win of [dock, dashboard]) expect(() => invoke(win, IPC.skipUpdateVersion, version)).toThrow('拒绝');
     for (const win of [dock, dashboard, notify]) expect(() => invoke(win, IPC.unskipUpdateVersion)).toThrow('拒绝');
-    for (const value of [null, [version], '0.7.2', 'v0.7.1', '0.7']) {
-      expect(() => invoke(notify, IPC.skipUpdateVersion, value)).toThrow('拒绝');
+    const current = invoke(settings, IPC.getUpdateState);
+    for (const win of [settings, notify]) {
+      for (const value of [null, [version], '0.7', '0.7.1-beta']) {
+        expect(() => invoke(win, IPC.skipUpdateVersion, value)).toThrow('拒绝');
+      }
+      for (const stale of ['0.7.2', 'v0.7.1']) {
+        expect(invoke(win, IPC.skipUpdateVersion, stale)).toEqual(current);
+        expect(getInitial(dock).settings.skippedUpdateVersion).toBeNull();
+        expect(notify.isDestroyed()).toBe(false);
+      }
     }
     const skip = handle.mock.calls.find(([name]) => name === IPC.skipUpdateVersion)![1];
     expect(() => skip({ ...event(notify), senderFrame: { ...notify.webContents.mainFrame } }, version)).toThrow('拒绝');
@@ -776,7 +786,10 @@ describe('自动检查、标记和提醒窗口的 IPC', () => {
     expect(getInitial(dock).settings.skippedUpdateVersion).toBe(version);
     expect(menu()).toBe('打开仪表盘');
     expect(invoke(settings, IPC.unskipUpdateVersion)).toMatchObject({ phase: 'available', availableVersion: version });
-    expect(invoke(settings, IPC.skipUpdateVersion, version)).toMatchObject({ phase: 'idle', skippedVersion: version });
+    const skipped = invoke(settings, IPC.skipUpdateVersion, version);
+    expect(skipped).toMatchObject({ phase: 'idle', skippedVersion: version });
+    expect(invoke(settings, IPC.skipUpdateVersion, '0.7.2')).toEqual(skipped);
+    expect(getInitial(dock).settings.skippedUpdateVersion).toBe(version);
     expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
     expect(windows.filter((w) => params(w).view === 'notify')).toHaveLength(1);
   });
@@ -849,6 +862,51 @@ describe('自动检查、标记和提醒窗口的 IPC', () => {
     } finally {
       report.mockRestore();
     }
+  });
+
+  async function expectCheckAfterUnlock() {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    sessionLocked = false;
+    powerMonitor.emit('unlock-screen');
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
+  }
+
+  it('读取启动结果期间锁屏，超过启动延迟也等解锁后再查', async () => {
+    const { UpdateService } = await import('../../src/main/update/service');
+    const startup = vi.spyOn(UpdateService.prototype, 'onStartup').mockImplementationOnce(async () => {
+      await Promise.resolve();
+      sessionLocked = true;
+      powerMonitor.emit('lock-screen');
+      return false;
+    });
+    try {
+      await showDock();
+      await expectCheckAfterUnlock();
+    } finally {
+      startup.mockRestore();
+    }
+  });
+
+  it('Windows 启动时会话已经锁定，没有新的锁屏事件也等解锁后再查', async () => {
+    sessionLocked = true;
+    await showDock();
+    await expectCheckAfterUnlock();
+  });
+
+  it.skipIf(process.platform !== 'win32')('启动时已锁屏，漏掉解锁事件后会话复查仍能恢复自动检查', async () => {
+    sessionLocked = true;
+    await showDock();
+    const { POWER_RECHECK_MS } = await import('../../src/main/window-manager');
+    await vi.advanceTimersByTimeAsync(60_000);
+    sessionLocked = false;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POWER_RECHECK_MS + 1);
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
   });
 
   it('锁屏和睡眠同时发生时等两者都恢复再延迟 30 秒查', async () => {
