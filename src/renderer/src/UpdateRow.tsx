@@ -142,6 +142,8 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
       setPageFailed(false);
       // 刚打开设置时不念平时的状态；更新失败自动打开时要念出原因（下面单独处理）
       if (accepted.current && (s.phase === 'checking' || s.phase === 'downloading')) {
+        // 从出错布局进来：「重试」那一排随检查开始卸掉，焦点掉回页面时接到「取消」上（第 24 轮复判第三节第 2 条）
+        if (document.activeElement === document.body) rightRef.current?.focus();
         if (s.phase === 'downloading') {
           accepted.current = false;
           onLive(`开始下载 ${s.targetVersion ?? ''}，完成后将自动重启`);
