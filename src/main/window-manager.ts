@@ -23,6 +23,7 @@ const WM_SETTINGCHANGE = 0x001a;
 const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
 const GLASS_DEBOUNCE_MS = 150;
+const NOTIFY_GEAR_WAIT_MS = 1_000;
 export const POWER_RECHECK_MS = 5_000;
 export const POWER_RECHECK_IDLE_SECONDS = 5;
 export const AUTOHIDE_POLL_MS = 50;
@@ -89,6 +90,7 @@ export class WindowManager {
   private notifyHeight: number | null = null;
   private notifyShownRect: Rect | null = null;
   private gear: AnchorRect | null = null;
+  private notifyGearTimer: ReturnType<typeof setTimeout> | null = null;
   private appbarFullscreen = false;
   private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
@@ -503,7 +505,7 @@ export class WindowManager {
       }
     }
     const next = this.deps.store.update(patch);
-    if (dockLayoutKey(prev.orientation, prev.layer) !== dockLayoutKey(next.orientation, next.layer)) this.gear = null;
+    if (dockLayoutKey(prev.orientation, prev.layer) !== dockLayoutKey(next.orientation, next.layer)) this.resetGearForLayout();
     if ('glassTransparency' in patch) this.previewTransparency = null;
     const modeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
     const placeChanged = modeChanged || prev.dockEdge !== next.dockEdge || 'dockPosition' in patch || prev.dockDisplayId !== next.dockDisplayId;
@@ -1197,7 +1199,25 @@ export class WindowManager {
     this.deps.onMenuChanged();
   }
 
+  private resetGearForLayout(): void {
+    this.gear = null;
+    if (!this.notifyVersion) return;
+    // 顶部停靠占满屏宽，立即按小条右端摆会闪到屏幕最右边。只让已有的提醒等新齿轮位置。
+    this.pauseNotify();
+    this.clearNotifyGearTimer();
+    this.notifyGearTimer = setTimeout(() => {
+      this.notifyGearTimer = null;
+      this.positionNotify();
+    }, NOTIFY_GEAR_WAIT_MS);
+  }
+
+  private clearNotifyGearTimer(): void {
+    if (this.notifyGearTimer) clearTimeout(this.notifyGearTimer);
+    this.notifyGearTimer = null;
+  }
+
   reportGearRect(rect: AnchorRect): void {
+    this.clearNotifyGearTimer();
     this.gear = rect;
     this.positionNotify();
   }
@@ -1212,6 +1232,7 @@ export class WindowManager {
   }
 
   hideUpdateNotify(): void {
+    this.clearNotifyGearTimer();
     const win = this.notify;
     this.notify = null;
     this.notifyVersion = null;
@@ -1227,7 +1248,7 @@ export class WindowManager {
   }
 
   private positionNotify(): void {
-    if (!this.notifyVersion || this.disposed) return;
+    if (!this.notifyVersion || this.disposed || this.notifyGearTimer) return;
     const s = this.effectiveSettings();
     if (!s.autoCheckUpdates || !s.notifyOnUpdate || !this.dockRect || this.collapsed || this.dockDragging || this.dockAnimTimer || this.hover ||
         (s.layer === 'appbar' && this.appbarFullscreen) || !this.dock.isVisible() ||
@@ -1587,15 +1608,16 @@ export class WindowManager {
     const w = this.settingsWin;
     if (!w || w.isDestroyed()) return;
     const h = Math.ceil(height);
-    const wa = this.display().workArea;
+    const current = this.settingsShown ? w.getBounds() : null;
+    const wa = (current ? screen.getDisplayMatching(current) : this.display()).workArea;
     const bounds = { width: SETTINGS_WIDTH, height: Math.min(h, wa.height - 16) };
-    if (!this.settingsShown) {
+    if (!current) {
       w.setBounds({ ...bounds, x: Math.round(wa.x + (wa.width - bounds.width) / 2), y: Math.round(wa.y + (wa.height - bounds.height) / 2) });
       this.showSettings();
     } else {
       // 磨砂（透明）窗口在 Windows 上最小最大尺寸被锁在当前大小，setSize 缩不回去、底下露出第二道框；setBounds 不受限（第 21 轮验收，待办第 24 条）
       // 窗口已显示后长高（「更新」一节异步挂上、从模型价格页切回）：底边不许出工作区，往上挪（第 24 轮验收）
-      const { x, y } = w.getBounds();
+      const { x, y } = current;
       w.setBounds({ x, y: Math.max(wa.y + 8, Math.min(y, wa.y + wa.height - 8 - bounds.height)), ...bounds });
     }
   }
