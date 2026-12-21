@@ -251,11 +251,19 @@ export class UpdateService {
         return { kind: 'failure' };
       }
       const { checkedAt, changed } = this.recordCheck(result);
-      const { phase, targetVersion } = this.state;
+      const { phase, targetVersion, errorCode } = this.state;
       const available = this.availableVersion();
       // 只有本次静默检查确认了新版本，才能替换无目标或其他版本的取消、出错说明。
       if (available && (phase === 'cancelled' || phase === 'error') && targetVersion !== available) {
         this.transition('available', { targetVersion: available, remoteVersion: null });
+      } else if (available && phase === 'error' && targetVersion === available &&
+          (errorCode === 'no-asset' || errorCode === 'bad-release')) {
+        const message = `GitHub 上的 ${available} 现在已经齐全，点「重试」即可更新，或点「打开下载页面」手动更新。`;
+        if (changed || this.state.message !== message || !this.state.canRetry) {
+          this.state.message = message;
+          this.state.canRetry = true;
+          this.publish();
+        }
       } else if (changed) {
         this.publish();
       }
