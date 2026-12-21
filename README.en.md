@@ -235,7 +235,7 @@ To uninstall the plugin:
 **Windows (v0.4.0+)**:
 
 1. Open Settings (single-click the tray icon, or right-click the floating bar → 「设置…」(Settings…)). Your current version is shown at the bottom of the 「常规」(General) tab.
-2. Click 「检查更新」(Check for updates). Starting with v0.7.1, TokenDock also checks the latest version number on GitHub by default about 30 seconds after startup and every 24 hours while it is running (**it only checks the version number and never downloads on its own**). When a new version is found, a small dot appears on the gear button, the tray menu gets a 「发现新版本 x.y.z…」(New version x.y.z available…) item at the top, and a notification card pops up next to the floating bar with 「立即更新」(Update now), 「跳过此版本」(Skip this version) and 「稍后」(Later). To stop the automatic checks, turn off 「自动检查更新」(Check for updates automatically) at the bottom of the 「常规」(General) tab; it will then only connect when you click 「检查更新」(Check for updates). To keep the checks but skip the card, turn off 「发现新版本时提醒」(Notify me about new versions).
+2. Click 「检查更新」(Check for updates). Starting with v0.7.1, TokenDock also checks the latest stable version number on GitHub by default (including after upgrading from older versions) about 30 seconds after startup and every 24 hours while it is running (**it only checks the version number and never downloads on its own**). When a new version is found, a small dot appears on the floating bar's gear button, a 「发现新版本 x.y.z…」(New version x.y.z available…) item appears at the top of both the tray menu and the floating bar's right-click menu, the 「更新」(Updates) section in Settings shows the new version with 「立即更新」(Update now), and a notification card pops up next to the floating bar with 「立即更新」(Update now), 「跳过此版本」(Skip this version) (which can be undone via 「恢复提醒」(Restore reminder) in Settings and does not affect manual 「检查更新」), and 「稍后」(Later). To stop automatic checks, turn off 「自动检查更新」(Check for updates automatically) at the bottom of the 「常规」(General) tab; it will then only connect when you click 「检查更新」(Check for updates). To keep the checks but skip the card, turn off 「发现新版本时提醒」(Notify me about new versions).
 3. When a newer stable release is available on GitHub, TokenDock automatically downloads it, verifies the `.sha256` checksum, extracts it, then quits, swaps in the new version, and relaunches. You can click 「取消」(Cancel) at any time during download or extraction; closing the Settings window will not interrupt it.
 4. The app path stays the same, so 「开机自动启动」(Launch at startup) continues to work if enabled; usage history and settings in `%USERPROFILE%\.token-dock` are untouched.
 
@@ -251,7 +251,7 @@ Things to keep in mind:
 2. When a newer stable release is available, TokenDock downloads `TokenDock-mac-arm64.zip`, verifies its `.sha256` checksum, extracts it with the system's `ditto`, and checks the `.app` directory layout, symlinks, and bundle ID and version in `Info.plist` (the package is unsigned, so no signature check is performed). It then quits, replaces `TokenDock.app`, and relaunches automatically. Usage history and settings in `~/.token-dock` are untouched.
 3. Requirements: `TokenDock.app` must live in a directory writable by the current user (such as `/Applications`), not in a randomized App Translocation path or read-only disk image, with at least 4× the package size (minimum 650 MB) of free space on the drive; do not mix other files into the top level of `TokenDock.app`.
 4. macOS v0.4.0 and earlier do not have this feature: install v0.4.1 or newer once using Option 1 or Option 2 above to enable one-click updates going forward.
-5. Intel Macs do not support in-app updates (「检查更新」(Check for updates) is hidden in Settings); please build from source using [Option 3](#option-3-install-from-cli-build-from-source).
+5. Intel Macs do not support in-app updates (the 「更新」(Updates) section is hidden in Settings and automatic update checks do not run); please build from source using [Option 3](#option-3-install-from-cli-build-from-source).
 
 ### Rolling Back Manually if an Update Fails
 
@@ -325,7 +325,7 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 - No accounts or email addresses are displayed in the UI.
 - Claude and Codex login tokens are never read.
 - Session titles are sanitized before being stored: email addresses, account IDs, token-like long strings, and user home paths are stripped, and titles are truncated to at most 48 characters.
-- Data is stored in `%USERPROFILE%\.token-dock` (usage database, settings, logs, and cached pricing table). You can relocate it via the `TOKENDOCK_DATA_DIR` environment variable.
+- Data is stored in `%USERPROFILE%\.token-dock` (usage database, settings, logs, cached pricing table, and update-check record). You can relocate it via the `TOKENDOCK_DATA_DIR` environment variable.
 
 ## Development
 
