@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type UpdateState } from '../../src/shared/contracts';
 
 vi.stubGlobal('window', { tokendock: new Proxy({}, { get: () => () => () => undefined }) });
-const { hintOf, showSkipped, canRestore, restoreLabel, autoCheckHint, notifyHint, menuName } = await import('../../src/renderer/src/UpdateRow');
+const { hintOf, showSkipped, canRestore, canSkip, restoreLabel, autoCheckHint, notifyHint, menuName } = await import('../../src/renderer/src/UpdateRow');
 const { Dock, updateAnnounce } = await import('../../src/renderer/src/Dock');
 const { NotifyCard } = await import('../../src/renderer/src/NotifyCard');
 
@@ -45,6 +45,14 @@ describe('设置「更新」一节的说明', () => {
     expect(canRestore(state({ phase: 'available', skippedVersion: '0.7.2', availableVersion: '0.7.3' }))).toBe(false);
     expect(canRestore(state({ skippedVersion: '0.7.2', lastResult: { from: '0.6.0', to: '0.7.0', ok: true, code: null } }))).toBe(false);
     expect(canRestore(state({}))).toBe(false);
+  });
+  it('「跳过此版本」：取消、出错的是另一个版本时不给（审查第 1 轮第 3 条）', () => {
+    expect(canSkip(state({ phase: 'available', targetVersion: '0.7.2', availableVersion: '0.7.2' }))).toBe(true);
+    expect(canSkip(state({ phase: 'error', targetVersion: '0.7.2', availableVersion: '0.7.2' }))).toBe(true);
+    expect(canSkip(state({ phase: 'cancelled', availableVersion: '0.7.2' }))).toBe(true);
+    expect(canSkip(state({ phase: 'error', targetVersion: '0.7.3', availableVersion: '0.7.2' }))).toBe(false);
+    expect(canSkip(state({ phase: 'idle' }))).toBe(false);
+    expect(canSkip(state({ phase: 'downloading', targetVersion: '0.7.2', availableVersion: '0.7.2' }))).toBe(false);
   });
   it('平时还是第 13 轮那句', () => {
     expect(hintOf(state({}))).toBe('点击「检查更新」以从 GitHub 获取最新正式版，下载完成后将自动重启。');

@@ -31,6 +31,12 @@ export const showSkipped = (s: UpdateState): boolean => s.phase === 'idle' && !!
 /** 「恢复提醒」：平时、取消、出错后都能撤回跳过（R-046，审查第 1 轮第 2 条）；还有更高的新版本时不给 */
 export const canRestore = (s: UpdateState): boolean =>
   (s.phase === 'idle' || s.phase === 'cancelled' || s.phase === 'error') && !!s.skippedVersion && !s.availableVersion && !s.lastResult?.ok;
+/**
+ * 「跳过此版本」：「发现新版本」、取消、出错布局都给（decisions-1.md 第 3 条）。取消、出错的是另一个版本时不给，
+ * 免得说明写的是 0.7.3 出错、按钮却跳过 0.7.2（审查第 1 轮第 3 条）
+ */
+export const canSkip = (s: UpdateState): boolean => !!s.availableVersion && (s.phase === 'available' ||
+  ((s.phase === 'cancelled' || s.phase === 'error') && (!s.targetVersion || s.targetVersion === s.availableVersion)));
 /** 平时说明里已经写了「已跳过 x.y.z」；取消、出错时说明写的是原因，按钮自己带上版本号 */
 export const restoreLabel = (s: UpdateState): string => (s.phase === 'idle' ? '恢复提醒' : `恢复 ${s.skippedVersion ?? ''} 的提醒`);
 
@@ -266,8 +272,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const retry = errorLayout && (s.phase === 'cancelled' || s.canRetry);
   // 检查阶段取消：右边仍是「检查更新」，下面照样给「打开下载页面」（R-037，审查第 1 轮第 8 条）
   const pageBtn = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
-  // 还有没跳过的新版本：「发现新版本」、取消、出错布局下面都给「跳过此版本」（decisions-1.md 第 3 条）
-  const skipBtn = !!s.availableVersion && (available || s.phase === 'cancelled' || s.phase === 'error');
+  const skipBtn = canSkip(s);
   const restoreBtn = canRestore(s);
   const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
 
