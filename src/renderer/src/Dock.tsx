@@ -174,6 +174,8 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
   useEffect(() => {
     const prev = prevUpdate.current;
     prevUpdate.current = updateAvailable;
+    // 标记消失（跳过、关掉自动检查、已是最新）：清掉读屏区，别留着过期的「发现新版本」（审查第 1 轮第 6 条）
+    if (!updateAvailable) { setUpdateLive(''); return; }
     if (prev === undefined || !updateAvailable || prev === updateAvailable) return;
     setUpdateLive(updateAnnounce(updateAvailable, api.platform));
   }, [updateAvailable]);

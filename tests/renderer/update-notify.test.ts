@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type UpdateState } from '../../src/shared/contracts';
 
 vi.stubGlobal('window', { tokendock: new Proxy({}, { get: () => () => () => undefined }) });
-const { hintOf, showSkipped, autoCheckHint, notifyHint, menuName } = await import('../../src/renderer/src/UpdateRow');
+const { hintOf, showSkipped, canRestore, restoreLabel, autoCheckHint, notifyHint, menuName } = await import('../../src/renderer/src/UpdateRow');
 const { Dock, updateAnnounce } = await import('../../src/renderer/src/Dock');
 const { NotifyCard } = await import('../../src/renderer/src/NotifyCard');
 
@@ -30,6 +30,21 @@ describe('设置「更新」一节的说明', () => {
   it('刚更新完、正在下载时不显示「已跳过」', () => {
     expect(showSkipped(state({ skippedVersion: '0.7.1', lastResult: { from: '0.6.0', to: '0.7.0', ok: true, code: null } }))).toBe(false);
     expect(showSkipped(state({ skippedVersion: '0.7.1', phase: 'downloading' }))).toBe(false);
+  });
+  it('取消、出错后也能「恢复提醒」，按钮带版本号；还有更高新版本、进行中、刚更新完不给（审查第 1 轮第 2 条）', () => {
+    expect(canRestore(state({ skippedVersion: '0.7.2' }))).toBe(true);
+    expect(restoreLabel(state({ skippedVersion: '0.7.2' }))).toBe('恢复提醒');
+    for (const phase of ['cancelled', 'error'] as const) {
+      const s = state({ phase, skippedVersion: '0.7.2' });
+      expect(canRestore(s)).toBe(true);
+      expect(showSkipped(s)).toBe(false);
+      expect(restoreLabel(s)).toBe('恢复 0.7.2 的提醒');
+    }
+    expect(canRestore(state({ phase: 'error', skippedVersion: '0.7.2', availableVersion: '0.7.3' }))).toBe(false);
+    expect(canRestore(state({ phase: 'downloading', skippedVersion: '0.7.2' }))).toBe(false);
+    expect(canRestore(state({ phase: 'available', skippedVersion: '0.7.2', availableVersion: '0.7.3' }))).toBe(false);
+    expect(canRestore(state({ skippedVersion: '0.7.2', lastResult: { from: '0.6.0', to: '0.7.0', ok: true, code: null } }))).toBe(false);
+    expect(canRestore(state({}))).toBe(false);
   });
   it('平时还是第 13 轮那句', () => {
     expect(hintOf(state({}))).toBe('点击「检查更新」以从 GitHub 获取最新正式版，下载完成后将自动重启。');

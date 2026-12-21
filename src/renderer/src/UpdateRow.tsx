@@ -28,6 +28,12 @@ export const notifyHint = (auto: boolean, platform: string | undefined): string 
 /** 已跳过、平时（idle）且不是刚更新完：显示「已跳过 x.y.z」和「恢复提醒」 */
 export const showSkipped = (s: UpdateState): boolean => s.phase === 'idle' && !!s.skippedVersion && !s.lastResult?.ok;
 
+/** 「恢复提醒」：平时、取消、出错后都能撤回跳过（R-046，审查第 1 轮第 2 条）；还有更高的新版本时不给 */
+export const canRestore = (s: UpdateState): boolean =>
+  (s.phase === 'idle' || s.phase === 'cancelled' || s.phase === 'error') && !!s.skippedVersion && !s.availableVersion && !s.lastResult?.ok;
+/** 平时说明里已经写了「已跳过 x.y.z」；取消、出错时说明写的是原因，按钮自己带上版本号 */
+export const restoreLabel = (s: UpdateState): string => (s.phase === 'idle' ? '恢复提醒' : `恢复 ${s.skippedVersion ?? ''} 的提醒`);
+
 /** 说明文字：数字部分包在 .num 里（等宽，进度跳动时不抖）；auto = 自动检查开着没有 */
 export function hintOf(s: UpdateState, auto = true): React.ReactNode {
   const target = s.targetVersion ?? '';
@@ -196,7 +202,9 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
     const target = focusNext.current;
     if (!target) return;
     focusNext.current = null;
-    rowRef.current?.querySelector<HTMLButtonElement>(`button[data-k="${target}"]`)?.focus();
+    // 出错布局没有右边按钮：落到说明下面第一个按钮
+    const row = rowRef.current;
+    (row?.querySelector<HTMLButtonElement>(`button[data-k="${target}"]`) ?? row?.querySelector<HTMLButtonElement>('.more button'))?.focus();
   });
 
   // 右边按钮消失（转成出错布局）时，焦点挪到说明下面的第一个按钮，不掉到页面上
@@ -260,7 +268,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const pageBtn = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
   // 还有没跳过的新版本：「发现新版本」、取消、出错布局下面都给「跳过此版本」（decisions-1.md 第 3 条）
   const skipBtn = !!s.availableVersion && (available || s.phase === 'cancelled' || s.phase === 'error');
-  const restoreBtn = showSkipped(s);
+  const restoreBtn = canRestore(s);
   const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
 
   const bar = barOf(s);
@@ -291,7 +299,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
           {retry && <button className="btn small" onClick={() => void api.startUpdate().then(setS, () => undefined)}>重试</button>}
           {pageBtn && <button className="btn small" aria-label="打开下载页面（用浏览器打开）" onClick={openPage}>打开下载页面</button>}
           {skipBtn && <button className="btn small" onClick={skip}>跳过此版本</button>}
-          {restoreBtn && <button className="btn small" data-k="restore" onClick={unskip}>恢复提醒</button>}
+          {restoreBtn && <button className="btn small" data-k="restore" onClick={unskip}>{restoreLabel(s)}</button>}
         </div>
       )}
       <div className="line sw">
