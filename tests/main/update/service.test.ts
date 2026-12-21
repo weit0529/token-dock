@@ -827,6 +827,58 @@ it('缓存 0.7.2 时手动查到 0.7.3 的 zip 大小不合法，广播本次错
   });
 });
 
+it.each([
+  {
+    cached: '0.7.2', code: 'no-asset',
+    message: 'GitHub 上有新版本 0.7.3，但还没有 Windows 安装包（可能还在上传）。过一会儿点「重试」，或点「打开下载页面」手动更新。',
+  },
+  { cached: '0.7.2', code: 'bad-release', message: badReleaseMessage },
+  { cached: '0.7.3', code: 'bad-release', message: badReleaseMessage },
+])('缓存 $cached，手动更新 0.7.3 遇到 $code，静默确认同版附件齐全后只更新说明和标记', async ({ cached, code, message }) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, '0.7.1');
+  await useRealReleaseParser();
+  service.restoreKnownVersion(cached);
+  const json = releaseJson('0.7.3');
+  if (code === 'no-asset') json.assets.pop();
+  else json.assets[0]!.size = 0;
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json });
+  service.start();
+  await atPhase('error');
+  const failed = deps.send.mock.lastCall![0];
+  expect(failed).toMatchObject({ phase: 'error', targetVersion: '0.7.3', errorCode: code, message, showDownloadPage: true });
+
+  deps.send.mockClear();
+  deps.fetchLatestRelease.mockResolvedValue({ kind: 'json', json: releaseJson('0.7.3') });
+  await service.checkSilently();
+  expect(deps.send).toHaveBeenCalledExactlyOnceWith({
+    ...failed, availableVersion: '0.7.3', canRetry: true,
+    message: 'GitHub 上的 0.7.3 现在已经齐全，点「重试」即可更新，或点「打开下载页面」手动更新。',
+  });
+  expect(deps.notify).toHaveBeenCalledExactlyOnceWith('0.7.3');
+  await service.checkSilently();
+  expect(deps.send).toHaveBeenCalledTimes(1);
+});
+
+it('从 0.7.2 的标记开始更新，下载 0.7.3 时断网，静默查到同版仍保留网络错误说明', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, '0.7.1');
+  await useRealReleaseParser();
+  service.restoreKnownVersion('0.7.2');
+  deps.fetchLatestRelease.mockResolvedValue({ kind: 'json', json: releaseJson('0.7.3') });
+  deps.downloadFile.mockRejectedValueOnce(new TransportError('network', 'synthetic'));
+  service.start();
+  await atPhase('error');
+  const failed = deps.send.mock.lastCall![0];
+  expect(failed).toMatchObject({
+    phase: 'error', targetVersion: '0.7.3', errorCode: 'network', message: expect.stringContaining('连不上 GitHub'),
+  });
+  await service.checkSilently();
+  expect(service.getState()).toEqual(failed);
+  expect(deps.send.mock.lastCall![0]).toEqual(failed);
+  expect(deps.notify).toHaveBeenCalledExactlyOnceWith('0.7.3');
+});
+
 it.each(['cancelled', 'error'] as const)('%s后又查到另一个新版本：换成「发现新版本」，跳过的是看得见的那个（第 24 轮验收判卷第 3 条）', async (phase) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase } = await setup(dir.path);

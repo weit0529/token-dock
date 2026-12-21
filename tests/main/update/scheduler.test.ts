@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseTestSchedule, UpdateScheduler } from '../../../src/main/update/scheduler';
 import type { SilentResult } from '../../../src/main/update/service';
 
+const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const start = Date.UTC(2026, 11, 20);
@@ -189,6 +190,27 @@ it.each([
   await advance(1);
   expect(checkSilently).toHaveBeenCalledTimes(2);
   await advance(DAY - 1);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(checkSilently).toHaveBeenCalledTimes(3);
+});
+
+const retryAt = start + 30_000 + 5 * MINUTE;
+it.each([
+  { resetAt: start + 65 * MINUTE, next: start + 66 * MINUTE },
+  { resetAt: retryAt + 2 * HOUR, next: retryAt + 2 * HOUR + MINUTE },
+  { resetAt: start + 6 * MINUTE, next: start + 10 * MINUTE },
+  { resetAt: undefined, next: start + 10 * MINUTE },
+  { resetAt: retryAt - 1, next: start + 10 * MINUTE },
+  { resetAt: retryAt + 2 * HOUR + 1, next: start + 10 * MINUTE },
+])('补查失败，重置时间为 $resetAt 时，下一周期到 $next 才发请求', async ({ resetAt, next }) => {
+  const { checkSilently } = setup({ record: { lastCheckedAt: start - DAY + 10 * MINUTE, latestVersion: null } });
+  checkSilently.mockResolvedValueOnce({ kind: 'failure' }).mockResolvedValueOnce({ kind: 'failure', resetAt });
+  await advance(30_000);
+  expect(checkSilently).toHaveBeenCalledTimes(1);
+  await advance(5 * MINUTE);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  await advance(next - retryAt - 1);
   expect(checkSilently).toHaveBeenCalledTimes(2);
   await advance(1);
   expect(checkSilently).toHaveBeenCalledTimes(3);

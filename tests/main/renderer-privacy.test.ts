@@ -62,7 +62,7 @@ const app = Object.assign(new EventEmitter(), {
   whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
-let sessionLocked = false;
+let sessionLocked: boolean | null = false;
 const getSystemIdleState = vi.fn(() => 'locked');
 const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState, getSystemIdleTime: () => 0 });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
@@ -895,6 +895,34 @@ describe('自动检查、标记和提醒窗口的 IPC', () => {
     sessionLocked = true;
     await showDock();
     await expectCheckAfterUnlock();
+  });
+
+  it.each(['darwin', 'win32'])('%s 启动时会话查询无结果，系统明确锁屏，漏掉解锁通知也能恢复检查', async (platform) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+    sessionLocked = null;
+    getSystemIdleState.mockReturnValue('locked');
+    await showDock();
+    const { POWER_RECHECK_MS } = await import('../../src/main/window-manager');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    getSystemIdleState.mockReturnValue('active');
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POWER_RECHECK_MS + 1);
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['active', 'idle', 'unknown'])('启动时会话查询无结果，系统状态为 %s 仍按启动延迟检查', async (state) => {
+    sessionLocked = null;
+    getSystemIdleState.mockReturnValue(state);
+    // startMain 等待初始化时也会推进假时钟，从发出初始化消息的时刻算启动延迟。
+    let startedAt = 0;
+    core.postMessage.mockImplementationOnce(() => { startedAt = Date.now(); });
+    await showDock();
+    await vi.advanceTimersByTimeAsync(startedAt + 29_999 - Date.now());
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
   });
 
   it.skipIf(process.platform !== 'win32')('启动时已锁屏，漏掉解锁事件后会话复查仍能恢复自动检查', async () => {

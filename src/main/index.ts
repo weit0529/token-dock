@@ -21,7 +21,7 @@ import { UpdateScheduler, parseTestSchedule } from './update/scheduler';
 import { UpdateService } from './update/service';
 import { isSessionLocked } from './win32/ffi';
 import { createWin32UpdateDriver } from './win32/updater';
-import { WindowManager } from './window-manager';
+import { POWER_RECHECK_IDLE_SECONDS, WindowManager } from './window-manager';
 
 const testDataDir = __ENABLE_UPDATE_TEST_SERVER__ ? process.env['TOKENDOCK_DATA_DIR'] : undefined;
 const hasLoopbackUpdateUrls = __ENABLE_UPDATE_TEST_SERVER__
@@ -199,7 +199,8 @@ function watchPower(): void {
   powerMonitor.on('lock-screen', () => updatePower(() => { screenLocked = true; }));
   powerMonitor.on('unlock-screen', () => updatePower(() => { screenLocked = false; }));
   // 启动前已锁屏时补一次通知，让窗口管理器也能在漏掉解锁事件时复查会话。
-  if (isSessionLocked() === true) powerMonitor.emit('lock-screen');
+  const locked = isSessionLocked() ?? (powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'locked');
+  if (locked) powerMonitor.emit('lock-screen');
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {

@@ -148,19 +148,21 @@ export class UpdateScheduler {
     // 关开关、切到手动检查或退出后，旧请求的完成回调不能覆盖新安排。
     if (generation !== this.generation) return;
     const now = this.deps.now();
+    const reset = result.kind === 'failure' ? result.resetAt : null;
+    const afterReset = reset != null && reset >= now && reset - now <= 2 * HOUR
+      ? reset + 60_000 : null;
     if (result.kind === 'success') {
       this.lastCheckedAt = result.checkedAt;
       this.dueAt = result.checkedAt + this.timing.period;
       this.retrying = false;
     } else if ((result.kind === 'failure' || result.kind === 'incomplete') && !this.retrying) {
-      const reset = result.kind === 'failure' ? result.resetAt : null;
       this.retrying = true;
-      this.dueAt = reset != null && reset >= now && reset - now <= 2 * HOUR
-        ? reset + 60_000 : now + this.timing.retry;
+      this.dueAt = afterReset ?? now + this.timing.retry;
       this.deps.log('检查更新 schedule retry');
     } else {
       this.retrying = false;
-      this.dueAt = this.nextPeriod(now);
+      const next = this.nextPeriod(now);
+      this.dueAt = afterReset === null ? next : Math.max(next, afterReset);
     }
     this.arm();
   }
