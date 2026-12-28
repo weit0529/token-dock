@@ -309,7 +309,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 | 连到哪 | 做什么 |
 |---|---|
-| `api.deepseek.com` | 查 DeepSeek 余额（在设置里隐藏 DeepSeek 时不读 Key 也不查）。Key 在 Windows 读环境变量 `DEEPSEEK_API_KEY`，在 macOS 读环境变量 `DEEPSEEK_API_KEY` 或权限为 `0600` 的 `~/.token-dock/deepseek.key`，都没有时读 DSH 的 `~/.dsh/.credentials.yaml`，只在内存里用；都没设就不查 |
+| `api.deepseek.com` | 查 DeepSeek 余额（在设置里隐藏 DeepSeek 时不读 DSH 凭据文件，也不查）。Key 在 Windows 读环境变量 `DEEPSEEK_API_KEY`，在 macOS 读环境变量 `DEEPSEEK_API_KEY` 或权限为 `0600` 的 `~/.token-dock/deepseek.key`，都没有时读 DSH 的 `~/.dsh/.credentials.yaml`，只在内存里用；都没设就不查 |
 | `raw.githubusercontent.com`（LiteLLM 价格表） | 每天下载一次，只下载，不发送任何本机信息 |
 | `api.github.com`、`github.com` 和 GitHub 的附件服务器（只认本仓库 `weit0529/token-dock`） | **默认启动后约 30 秒和程序开着时每 24 小时查一次最新正式版的版本号**（在设置里关掉「自动检查更新」后，只在你点「检查更新」时才查）；只有你点「立即更新」或「检查更新」才下载本平台的安装包和 `.sha256` 校验文件；走系统代理。下载跳转只放行 4 个固定的 HTTPS 附件域名：`release-assets.githubusercontent.com`、`objects.githubusercontent.com`、`objects-origin.githubusercontent.com`、`github-releases.githubusercontent.com` |
 | `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
