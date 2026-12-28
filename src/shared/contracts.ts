@@ -90,9 +90,9 @@ export interface ProviderCard {
   today: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   month: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   activeSessions: number;
-  /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；claude、codex 有，gemini 第 06 轮起有（R-022，开关关掉或 Q-001 退路时没有），deepseek 没有。 */
+  /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；claude、codex 有，gemini 第 06 轮起有（R-022，开关关掉或 Q-001 退路时没有），grok 有，deepseek 没有。 */
   sessions: ActiveSession[];
-  /** 重置卡（R-021）。三家都有这个字段，第 05 轮只有 codex 会有值；null 时不显示。 */
+  /** 重置卡（R-021）。每家都有这个字段，只有 codex 会有值；null 时不显示。 */
   resets: ResetCredits | null;
 }
 
@@ -246,7 +246,7 @@ export interface CostSummary { usd: number | null; unpricedModels: string[]; unk
 
 export interface HeatmapCell { date: string; tokens: number; costUsd: number | null }
 
-/** 占比、图例的一行。按工具时 id = tool；按模型时 id = 模型名。 */
+/** 占比、图例的一行。id：按厂商是厂商编号，按客户端是客户端编号，按通道是通道名，按模型是模型名。 */
 export interface BreakdownItem {
   id: string;
   tool: UsageToolId;

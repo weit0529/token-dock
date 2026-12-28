@@ -83,7 +83,7 @@ export interface TierColorInfo {
 }
 
 /**
- * 色阶上一个位置的颜色：明度跨度 min(0.38, 0.085 × 总步数)，最深 max(0.52, 品牌明度 − 0.3 × 跨度)、最浅不超过 0.93；
+ * 色阶上一个位置的颜色：明度跨度 min(0.38, 0.085 × 总步数)，最深 max(0.52, 品牌明度 − 0.3 × 跨度)（品牌色本身比 0.52 深的，最深就是品牌色）、最浅不超过 0.93；
  * 彩度越浅越淡（最浅 55%），没单价的再乘 0.45（偏灰）；只有 1 个模型的家用品牌色。
  */
 export function ladderColor(tool: UsageToolId, pos: number, steps: number, priced = true): string {
@@ -91,7 +91,7 @@ export function ladderColor(tool: UsageToolId, pos: number, steps: number, price
   const { oklch: [L, C, h], hueDrift } = VENDOR_STYLES[tool];
   const t = Math.min(1, Math.max(0, pos));
   const span = Math.min(0.38, 0.085 * steps);
-  const top = Math.max(0.52, L - span * 0.3);
+  const top = Math.max(Math.min(0.52, L), L - span * 0.3);
   const bottom = Math.min(0.93, top + span);
   const l = top + (bottom - top) * t;
   const c = C * (1 - 0.45 * t) * (priced ? 1 : 0.45);
