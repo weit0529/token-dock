@@ -96,10 +96,13 @@ describe('启动加载', () => {
 
   it.each([
     ['vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6],
+    ['vertex_ai/gemini-3-pro-preview-high', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6],
     ['vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6],
+    ['vertex_ai/claude-3-5-sonnet-20241022', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6],
     ['vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6],
     ['vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6],
     ['nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6],
+    ['genie-4', 'gemini/genie-4', 1.5e-6, 9e-6],
     ['openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6],
     ['gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0],
     ['gemini-exp-1206', 'gemini-exp-1206', 3e-7, 2.5e-6],
@@ -451,7 +454,8 @@ describe('模型匹配、费用和设置行', () => {
     ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['dsh', 'deepseek/deepseek-v4.1-flash-fast', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
-    ['zed', 'openai/google/genie-4', null],
+    ['zed', 'openai/google/genie-4', 'gemini/genie-4'],
+    ['zed', 'deepseek/google/genie-4', 'gemini/genie-4'],
     ['codex', 'gpt-lookup-20261125-low-tiered-high', 'openai/gpt-lookup-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
     ['claude', 'claude-test-2026-11-25-preview', 'anthropic/claude-test-2026-11-25'],
@@ -642,6 +646,17 @@ describe('DeepSeek 分时段计价', () => {
     expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBe(peak);
   });
 
+  it('提供方以 deepseek-pro 开头的第三方托管价也不打低谷折扣', async () => {
+    const model = 'deepseek-proxy/deepseek-v4-pro-202606';
+    harness.request.mockResolvedValue(ok({ ...fullTable(), [model]: { ...bareRates, input_cost_per_token: 1.32e-6 } }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    expect(service.resolve(model)?.matchedKey).toBe(model);
+    expect(service.split(model).offPeak).toBe(false);
+    const input = { uncachedInput: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 };
+    expect(service.cost(model, input, BASE)).toBeCloseTo(1.32, 12);
+    expect(service.cost(model, input, { ...BASE, offPeak: true })).toBeCloseTo(1.32, 12);
+  });
+
   it('旧模型、其他厂商和手填的单价不分时段', () => {
     for (const model of ['deepseek-r1', 'gpt-6.2-sol', 'no-price']) {
       expect(service.split(model).offPeak).toBe(false);
@@ -702,6 +717,23 @@ describe('历史用量按现价重算', () => {
     });
     await withStore((store, pricing) => checkCost(store, pricing, 0.18));
     expect(harness.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('LiteLLM 只收录裸名后，带官方前缀的历史用量改用新价，重启后仍生效', async () => {
+    const name = 'minimax/MiniMax-M4';
+    const cost = (store: UsageStore, pricing: PricingService) =>
+      getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } }).totalCost.usd;
+    await withStore(async (store, pricing) => {
+      store.upsertEvents([event('minimax', START - DAY, name, 100_000)]);
+      expect(cost(store, pricing)).toBeCloseTo(0.08, 12);
+      harness.request.mockResolvedValueOnce(ok({ ...fullTable(), 'MiniMax-M4': { ...bareRates, input_cost_per_token: 2e-6 } }));
+      await expect(pricing.syncIfDue()).resolves.toEqual({ changed: true });
+      expect(pricing.resolve(name)).toMatchObject({ matchedKey: 'MiniMax-M4', source: 'litellm' });
+      expect(cost(store, pricing)).toBeCloseTo(0.20, 12);
+    });
+    await withStore((store, pricing) => {
+      expect(cost(store, pricing)).toBeCloseTo(0.20, 12);
+    });
   });
 
   it('已有旧价记录的库能照常打开，按当前价格缓存计费，原表和记录保持不变', async () => {
