@@ -27,7 +27,7 @@ export const VENDORS = [
     color: '#10a37f', oklch: [0.637, 0.124, 169.5], hueDrift: -30,
   },
   {
-    id: 'gemini', name: 'Gemini', model: /gemini|gemma/, providers: ['google', 'gemini'], pricePrefix: 'gemini/',
+    id: 'gemini', name: 'Gemini', model: /gemini|gemma|^nano-banana/, providers: ['google', 'gemini'], pricePrefix: 'gemini/',
     color: '#9b72f2', oklch: [0.651, 0.185, 295.6], hueDrift: 16,
   },
   {
