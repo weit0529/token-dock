@@ -1,3 +1,5 @@
+// 先试带官方前缀的完整名，再试去掉提供方的名字、加官方前缀的名字，依次去后缀重试。
+// Claude 还会把版本号里的点换成横线再试。别名按同样顺序查，最后才试小写完整原名。
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { ModelPriceRow, PricingState } from '../../shared/contracts';
@@ -31,9 +33,9 @@ const SUFFIXES = [
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
   /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/,
 ];
-// 仅在价格表无直接条目时兜底查价，保留原模型名统计，若上游后续收录或用户手填覆盖仍优先：
+// 别名只用于查价，统计和手填单价仍按原模型名。
 // - gpt-reserve：Codex 的 Luna Reserve 兜底通道（GPT-5.6 Reserve），底层为 GPT-5.6 Luna
-// - deepseek-v4.1-flash（及 1017、1214 两个版本）：官方按 Flash 同一档计价，LiteLLM 尚未按这个名字收录
+// - deepseek-v4.1-flash（及 1017、1214 两个版本）：官方按 Flash 同一档计价，LiteLLM 尚未收录这几个名字的官方价
 // - deepseek-v4.1-flash-fast：中转通道自己的名字，官方没有这一档，按 Flash 估算
 const PRICE_ALIASES: Readonly<Record<string, string>> = {
   'gpt-reserve': 'gpt-5.6-luna',
@@ -93,23 +95,20 @@ function findPrice({ names, models }: PriceCatalog, model: string): { price: Mod
     const vendor = findVendor(initial);
     if (!vendor) return matchName(names, full);
 
-    // 官方完整条目优先。其他提供方的完整名字只在官方价找不到时使用。
     const prefix = vendor.pricePrefix;
     if (full.startsWith(prefix) && names.has(full)) return names.get(full);
     const name = bareModelName(initial);
     const key = matchName(names, name, prefix);
-    if (key !== undefined) return key;
-    if (vendor.id === 'claude') {
-      const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
-      if (dashed !== name) return matchName(names, dashed, prefix) ?? names.get(full);
-    }
-    return names.get(full);
+    if (key !== undefined || vendor.id !== 'claude') return key;
+    const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
+    return dashed === name ? undefined : matchName(names, dashed, prefix);
   };
 
   let matchedKey = lookup(model);
   if (matchedKey === undefined) {
     const name = bareModelName(model);
     if (Object.hasOwn(PRICE_ALIASES, name)) matchedKey = lookup(PRICE_ALIASES[name]!);
+    matchedKey ??= names.get(model.toLowerCase());
   }
   return matchedKey === undefined ? null : { price: models.get(matchedKey)!, matchedKey };
 }
@@ -256,8 +255,8 @@ export class PricingService implements PricingLookup {
   }
 
   private hasOffPeak({ matchedKey }: ResolvedPrice): boolean {
-    // 完整条目也可能带中转前缀，低谷折扣只看配到的模型名。
-    return matchedKey !== null && hasOffPeakRate(bareModelName(matchedKey));
+    // 保留匹配条目的提供方前缀，第三方托管价不享受 DeepSeek 官方折扣。
+    return matchedKey !== null && hasOffPeakRate(matchedKey);
   }
 
   private get catalogSource(): PricingState['source'] {

@@ -97,6 +97,8 @@ describe('启动加载', () => {
   it.each([
     ['vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6],
     ['vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6],
+    ['vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6],
+    ['vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6],
     ['nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6],
     ['openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6],
     ['gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0],
@@ -409,6 +411,7 @@ describe('模型匹配、费用和设置行', () => {
       ...fullTable(),
       'lookup-model': bareRates,
       'openai/lookup-model': bareRates,
+      'gemini/genie-4': bareRates,
       'openai/gpt-lookup-20261125-low': bareRates,
       'zai/glm-5.4': bareRates,
       'minimax/MiniMax-M3': bareRates,
@@ -448,6 +451,7 @@ describe('模型匹配、费用和设置行', () => {
     ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['dsh', 'deepseek/deepseek-v4.1-flash-fast', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
+    ['zed', 'openai/google/genie-4', null],
     ['codex', 'gpt-lookup-20261125-low-tiered-high', 'openai/gpt-lookup-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
     ['claude', 'claude-test-2026-11-25-preview', 'anthropic/claude-test-2026-11-25'],
@@ -468,7 +472,7 @@ describe('模型匹配、费用和设置行', () => {
     ['zed', 'RESELLER/Kimi-K9', 'reseller/kimi-k9'],
     ['zed', 'reseller/kimi-k8', null],
     ['zed', 'reseller/kimi-k3', 'moonshot/kimi-k3'],
-    ['zed', 'reseller/gpt-reserve', 'reseller/gpt-reserve'],
+    ['zed', 'reseller/gpt-reserve', 'gpt-5.6-luna'],
     ['zed', 'reseller/claude-test-5.2-preview', 'anthropic/claude-test-5-2'],
     ['zed', 'reseller/claude-other-5.2-preview', 'claude-other-5.2'],
     ['zed', 'gpt-test-5.2', null],
@@ -601,25 +605,41 @@ describe('模型匹配、费用和设置行', () => {
 });
 
 describe('DeepSeek 分时段计价', () => {
-  beforeEach(async () => {
+  it('配到 deepseek/ 官方条目时，原名和别名都享受低谷半价', async () => {
     harness.request.mockResolvedValue(ok({
-      ...fullTable(), 'deepseek/deepseek-v4-flash': bareRates, 'deepseek/deepseek-r1': bareRates,
-      'dashscope/deepseek-v4.1-flash': { ...bareRates, input_cost_per_token: 3e-7 },
+      ...fullTable(), 'deepseek/deepseek-v4-flash': bareRates,
     }));
-    await service.syncIfDue();
-  });
-
-  it('低谷减半，只看模型：官方名、别名、带提供方的写法都一样', () => {
-    for (const model of ['deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash', 'openrouter/deepseek/deepseek-v4.1-flash-1214', 'dashscope/deepseek-v4.1-flash']) {
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    for (const model of ['deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash', 'openrouter/deepseek/deepseek-v4.1-flash-1214']) {
       expect(service.split(model)).toEqual({ threshold: null, offPeak: true });
       const peak = service.cost(model, counts, BASE)!;
       expect(peak).toBeGreaterThan(0);
       expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBeCloseTo(peak / 2, 12);
     }
     expect(service.state([{ tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', tokens: 1 }]).rows[0]).toMatchObject({ offPeak: true });
-    expect(service.state([{ tool: 'dsh', model: 'dashscope/deepseek-v4.1-flash', tokens: 1 }]).rows[0]).toMatchObject({
-      matchedKey: 'dashscope/deepseek-v4.1-flash', per1M: { input: 0.3 }, offPeak: true,
+  });
+
+  it.each(['dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017'])(
+    '内置表中 %s 优先按别名配到官方 Flash，低谷减半', (model) => {
+      expect(service.state([{ tool: 'dsh', model, tokens: 1 }]).rows[0]).toMatchObject({
+        matchedKey: 'deepseek-v4-flash', per1M: { input: 0.3, output: 1.2 }, offPeak: true,
+      });
+      expect(service.split(model).offPeak).toBe(true);
+      const peak = service.cost(model, counts, BASE)!;
+      expect(peak).toBeGreaterThan(0);
+      expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBeCloseTo(peak / 2, 12);
+    },
+  );
+
+  it('只有第三方托管价时使用完整条目，高峰和低谷费用相同', () => {
+    const model = 'tencent/deepseek-v4-pro-202606';
+    expect(service.state([{ tool: 'dsh', model, tokens: 1 }]).rows[0]).toMatchObject({
+      matchedKey: model, per1M: { input: 1.32, output: expect.closeTo(3.96, 12) }, offPeak: false,
     });
+    expect(service.split(model).offPeak).toBe(false);
+    const peak = service.cost(model, counts, BASE)!;
+    expect(peak).toBeGreaterThan(0);
+    expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBe(peak);
   });
 
   it('旧模型、其他厂商和手填的单价不分时段', () => {

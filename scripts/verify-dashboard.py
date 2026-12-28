@@ -16,9 +16,9 @@
 - 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini、Grok Build 的算 Grok，其余算其他。
 - 全部用量按最新单价重算，和客户端、通道无关。手填单价优先，不分长上下文或时段。
   查表时，带本厂官方前缀的先试完整名。再试去掉提供方的名字、加官方前缀的名字，依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试。
-  Claude 还会把版本号里的点改成横线重试。仍无则试小写完整原名，最后查兜底别名。认不出厂商时保留提供方，不补前缀。
+  Claude 还会把版本号里的点改成横线重试。仍无则按同样顺序查别名，最后试小写完整原名。认不出厂商时保留提供方，不补前缀。
 - LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
-- DeepSeek 现役模型从 UTC 2026-08-16 16:00 起分时段，
+- 只有配到 DeepSeek 现役模型官方条目（deepseek/ 或不带提供方）才从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
@@ -53,8 +53,8 @@ FALLBACK = {'codex': 'codex', 'antigravity': 'gemini', 'grok': 'grok'}
 VENDORS = [
     ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
     ('claude', r'claude', {'anthropic'}, 'anthropic/'),
-    ('gemini', r'gem(?:ini|ma)|^nano-banana', {'google', 'gemini'}, 'gemini/'),
     ('codex', r'(?:^|[-_.])(?:chat)?gpt|(?:^|[-_.])codex|^o[0-9]', {'openai'}, 'openai/'),
+    ('gemini', r'gem(?:ini|ma)|^nano-banana', {'google', 'gemini'}, 'gemini/'),
     ('glm', r'(?:^|[-_.])(?:chat)?glm', {'zai', 'z-ai', 'zai-org', 'zhipu', 'zhipuai', 'bigmodel'}, 'zai/'),
     ('kimi', r'kimi|moonshot', {'moonshot', 'moonshotai'}, 'moonshot/'),
     ('qwen', r'qwen|q[wv]q', {'qwen', 'dashscope', 'alibaba'}, 'dashscope/'),
@@ -647,7 +647,7 @@ class Prices:
         return self
 
     def key(self, model):
-        """按模型名查表，手填单价另由 entry 处理。"""
+        """先查原名和别名的官方价，最后试第三方托管的完整原名。手填单价另由 entry 处理。"""
         if model not in self._key:
             def lookup(initial):
                 full = initial.lower()
@@ -673,10 +673,14 @@ class Prices:
                             return self.lower[candidate]
                         if prefix and prefix + candidate in self.lower:
                             return self.lower[prefix + candidate]
-                return self.lower.get(full)
+                return None
 
-            alias = PRICE_ALIASES.get(model.lower().rsplit('/', 1)[-1])
-            self._key[model] = lookup(model) or (lookup(alias) if alias else None)
+            key = lookup(model)
+            if key is None:
+                alias = PRICE_ALIASES.get(model.lower().rsplit('/', 1)[-1])
+                if alias:
+                    key = lookup(alias)
+            self._key[model] = key if key is not None else self.lower.get(model.lower())
         return self._key[model]
 
     def entry(self, model):
@@ -690,8 +694,7 @@ class Prices:
         k = self.key(model)
         if model in self.over or k is None:
             return False
-        name = k.lower().rsplit('/', 1)[-1]
-        return re.match(r'deepseek-(flash|pro|v4)', name) is not None and is_off_peak(ts)
+        return re.match(r'(?:deepseek/)?deepseek-(?:flash|pro|v4)', k) is not None and is_off_peak(ts)
 
     def tier(self, model):
         e = self.entry(model)
@@ -1357,7 +1360,10 @@ def self_test():
     raw = {
         'vertex_ai/gemini-3-pro-preview': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 12e-6},
         'vertex_ai/claude-3-5-sonnet': {'input_cost_per_token': 3e-6, 'output_cost_per_token': 15e-6},
+        'vertex_ai/meta/llama-3.1-405b-instruct-maas': {'input_cost_per_token': 5e-6, 'output_cost_per_token': 16e-6},
+        'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
         'gemini/nano-banana-pro-preview': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 12e-6},
+        'gemini/genie-4': {'input_cost_per_token': 1.5e-6, 'output_cost_per_token': 9e-6},
         'claude-fable-5-2': {'input_cost_per_token': 8e-6, 'output_cost_per_token': 40e-6},
         'openrouter/anthropic/claude-fable-5.2': {'input_cost_per_token': 9e-6, 'output_cost_per_token': 45e-6},
         'gemini/gemini-exp-1206': {'input_cost_per_token': 0, 'output_cost_per_token': 0},
@@ -1377,6 +1383,8 @@ def self_test():
         'gpt-5.6-luna': {'input_cost_per_token': 2e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 2e-8},
         'deepseek/deepseek-v4-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 6e-9},
         'dashscope/deepseek-v4.1-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
+        'tencent/deepseek-v4.1-flash-1017': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
+        'tencent/deepseek-v4-pro-202606': {'input_cost_per_token': 1.32e-6, 'output_cost_per_token': 3.96e-6},
         'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
         'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
         'alias-missing': {'alias_of': 'no-such-model'},
@@ -1387,6 +1395,8 @@ def self_test():
     for name, key, inp, out in [
         ('vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6),
         ('vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6),
+        ('vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6),
+        ('vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6),
         ('nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6),
         ('openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6),
         ('gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0),
@@ -1394,9 +1404,11 @@ def self_test():
     ]:
         rates = p.rates(name, False)
         expect('查价 ' + name, (p.key(name), rates and rates[:2]), (key, (inp, out)))
-    expect('去后缀、完整名和兜底别名的顺序',
+    expect('去后缀和别名都先于第三方完整名',
            [p.key(m) for m in ('openai/gemini-y', 'Claude-Fable-5.2-preview', 'RESELLER/GPT-RESERVE')],
-           ['gemini/gemini-y', 'claude-fable-5-2', 'reseller/gpt-reserve'])
+           ['gemini/gemini-y', 'claude-fable-5-2', 'gpt-5.6-luna'])
+    expect('提供方同时有 openai 和 google 时优先归 GPT，不取 Gemini 价',
+           (model_vendor('openai/google/genie-4'), p.key('openai/google/genie-4')), ('codex', None))
     expect('LiteLLM alias_of 继承目标单价，循环/悬空/sample_spec 别名被跳过',
            (p.key('gemini-4-helium'), round(p.cost(Ev('antigravity', 'gemini-4-helium', 0, 1000, 0, 0, 1000, 1000)), 12),
             'alias-cycle-a' in p.cat, 'alias-missing' in p.cat, 'alias-sample' in p.cat),
@@ -1444,8 +1456,13 @@ def self_test():
         return Ev('dsh', 'deepseek/deepseek-v4.1-flash', ts, 1_000_000, 0, 0, 0, 0)
     peak_times = [(2026, 12, 21, 1), (2026, 12, 21, 3, 59), (2026, 12, 21, 4), (2026, 12, 21, 6), (2026, 12, 21, 10), (2026, 12, 26, 6), (2026, 8, 16, 15, 59)]
     expect('DeepSeek 高峰按价格表、低谷减半，分时段以前都按价格表', [round(p.cost(ds(*t)), 9) for t in peak_times], [0.3, 0.3, 0.15, 0.3, 0.15, 0.15, 0.3])
-    relay = 'dashscope/deepseek-v4.1-flash'
-    expect('带提供方的完整条目优先于别名，低谷仍减半', (p.key(relay), p.rates(relay, False, ds(2026, 12, 21, 4).ts)[0]), (relay, 1.5e-7))
+    peak, low = ds(2026, 12, 21, 1).ts, ds(2026, 12, 21, 4).ts
+    for relay in ('dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017'):
+        expect(relay + ' 优先按别名配到官方 Flash，低谷减半',
+               (p.key(relay), p.rates(relay, False, low)[0]), ('deepseek/deepseek-v4-flash', 1.5e-7))
+    hosted = 'tencent/deepseek-v4-pro-202606'
+    expect('只有第三方托管价时使用完整条目，高峰和低谷单价相同',
+           (p.key(hosted), p.rates(hosted, False, peak)[0], p.rates(hosted, False, low)[0]), (hosted, 1.32e-6, 1.32e-6))
     expect('厂商只看模型名，认不出才看提供方和客户端', [tool_id(Ev(t, m, 0, 0, 0, 0, 0, 0)) for t, m in (
         ('codex', 'claude-x'), ('zed', 'openai-compatible/Qwen3-Max'), ('zed', 'x-ai/some'), ('codex', 'internal'), ('antigravity', 'internal'), ('claude', 'internal'))],
         ['claude', 'qwen', 'grok', 'codex', 'gemini', 'other'])
