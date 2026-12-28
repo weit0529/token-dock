@@ -16,7 +16,8 @@
 - 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini、Grok Build 的算 Grok，其余算其他。
 - 全部用量按最新单价重算，和客户端、通道无关。手填单价优先，不分长上下文或时段。
   查表时，带本厂官方前缀的先试完整名。再试去掉提供方的名字、加官方前缀的名字，依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试。
-  Claude 还会把版本号里的点改成横线重试。仍无则按同样顺序查别名，最后试小写完整原名。认不出厂商时保留提供方，不补前缀。
+  Claude 还会把版本号里的点改成横线重试。完整名只命中补充表时，优先用上述步骤查到的 LiteLLM 条目。
+  仍无则按同样顺序查别名，最后保留提供方试小写完整原名及依次去后缀的名字。认不出厂商时不补前缀。
 - LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
 - 只有配到 DeepSeek 现役模型官方条目（deepseek/ 或不带提供方）才从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
@@ -51,10 +52,10 @@ HOME = os.path.expanduser('~')
 FALLBACK = {'codex': 'codex', 'antigravity': 'gemini', 'grok': 'grok'}
 # 厂商、模型名里的特征、提供方、价格表里的官方前缀
 VENDORS = [
-    ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
     ('claude', r'claude', {'anthropic'}, 'anthropic/'),
     ('codex', r'(?:^|[-_.])(?:chat)?gpt|(?:^|[-_.])codex|^o[0-9]', {'openai'}, 'openai/'),
-    ('gemini', r'gem(?:ini|ma)|^nano-banana', {'google', 'gemini'}, 'gemini/'),
+    ('gemini', r'gem(?:ini|ma)|^(?:nano-banana|genie|learnlm|lyria|deep-research)', {'google', 'gemini'}, 'gemini/'),
+    ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
     ('glm', r'(?:^|[-_.])(?:chat)?glm', {'zai', 'z-ai', 'zai-org', 'zhipu', 'zhipuai', 'bigmodel'}, 'zai/'),
     ('kimi', r'kimi|moonshot', {'moonshot', 'moonshotai'}, 'moonshot/'),
     ('qwen', r'qwen|q[wv]q', {'qwen', 'dashscope', 'alibaba'}, 'dashscope/'),
@@ -71,8 +72,10 @@ OFF_PEAK_FROM = 1786896000000  # 2026-08-16 16:00 UTC
 
 
 def model_vendor(model):
-    """只看模型名的厂商，认不出是 None。"""
+    """先看模型名，认不出再按厂商表顺序看提供方。"""
     *providers, name = model.lower().split('/')
+    if 'deepseek' in name:
+        return 'deepseek'
     for vendor_id, pattern, _, _ in VENDORS:
         if re.search(pattern, name):
             return vendor_id
@@ -647,40 +650,48 @@ class Prices:
         return self
 
     def key(self, model):
-        """先查原名和别名的官方价，最后试第三方托管的完整原名。手填单价另由 entry 处理。"""
+        """先查原名和别名的官方价，最后保留原提供方查价。手填单价另由 entry 处理。"""
         if model not in self._key:
+            def variants(name):
+                yield name
+                for suffix in SUFFIXES:
+                    shorter = re.sub(suffix, '', name)
+                    if shorter != name:
+                        name = shorter
+                        yield name
+
             def lookup(initial):
                 full = initial.lower()
                 brand = model_vendor(initial)
                 prefix = PREFIX.get(brand)
-                if prefix and full.startswith(prefix) and full in self.lower:
-                    return self.lower[full]
+                if not prefix:
+                    return None
+                official = self.lower.get(full) if full.startswith(prefix) else None
+                if official is not None and not official.startswith(EXTRA):
+                    return official
 
-                name = full.rsplit('/', 1)[-1] if prefix else full
-                variants = [name]
+                name = full.rsplit('/', 1)[-1]
+                spellings = [name]
                 if brand == 'claude':
                     dashed = re.sub(r'(?<=[0-9])\.(?=[0-9])', '-', name)
                     if dashed != name:
-                        variants.append(dashed)
-                for variant in variants:
-                    tries = [variant]
-                    for suffix in SUFFIXES:
-                        shorter = re.sub(suffix, '', tries[-1])
-                        if shorter != tries[-1]:
-                            tries.append(shorter)
-                    for candidate in tries:
-                        if candidate in self.lower:
-                            return self.lower[candidate]
-                        if prefix and prefix + candidate in self.lower:
-                            return self.lower[prefix + candidate]
-                return None
+                        spellings.append(dashed)
+                for spelling in spellings:
+                    for variant in variants(spelling):
+                        for candidate in (variant, prefix + variant):
+                            key = self.lower.get(candidate)
+                            if key is not None and (official is None or not key.startswith(EXTRA)):
+                                return key
+                return official
 
             key = lookup(model)
             if key is None:
                 alias = PRICE_ALIASES.get(model.lower().rsplit('/', 1)[-1])
                 if alias:
                     key = lookup(alias)
-            self._key[model] = key if key is not None else self.lower.get(model.lower())
+            if key is None:
+                key = next((self.lower[name] for name in variants(model.lower()) if name in self.lower), None)
+            self._key[model] = key
         return self._key[model]
 
     def entry(self, model):
@@ -694,7 +705,7 @@ class Prices:
         k = self.key(model)
         if model in self.over or k is None:
             return False
-        return re.match(r'(?:deepseek/)?deepseek-(?:flash|pro|v4)', k) is not None and is_off_peak(ts)
+        return re.fullmatch(r'(?:deepseek/)?deepseek-(?:flash|pro|v4)[^/]*', k) is not None and is_off_peak(ts)
 
     def tier(self, model):
         e = self.entry(model)
@@ -1385,6 +1396,7 @@ def self_test():
         'dashscope/deepseek-v4.1-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
         'tencent/deepseek-v4.1-flash-1017': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
         'tencent/deepseek-v4-pro-202606': {'input_cost_per_token': 1.32e-6, 'output_cost_per_token': 3.96e-6},
+        'deepseek-proxy/deepseek-v4-pro-202606': {'input_cost_per_token': 1.32e-6, 'output_cost_per_token': 3.96e-6},
         'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
         'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
         'alias-missing': {'alias_of': 'no-such-model'},
@@ -1394,10 +1406,13 @@ def self_test():
     p = Prices(Prices.from_raw(raw))
     for name, key, inp, out in [
         ('vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6),
+        ('vertex_ai/gemini-3-pro-preview-high', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6),
         ('vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6),
+        ('vertex_ai/claude-3-5-sonnet-20241022', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6),
         ('vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6),
         ('vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6),
         ('nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6),
+        ('genie-4', 'gemini/genie-4', 1.5e-6, 9e-6),
         ('openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6),
         ('gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0),
         ('codestral-latest', 'mistral/codestral-latest', 3e-7, 9e-7),
@@ -1407,8 +1422,11 @@ def self_test():
     expect('去后缀和别名都先于第三方完整名',
            [p.key(m) for m in ('openai/gemini-y', 'Claude-Fable-5.2-preview', 'RESELLER/GPT-RESERVE')],
            ['gemini/gemini-y', 'claude-fable-5-2', 'gpt-5.6-luna'])
-    expect('提供方同时有 openai 和 google 时优先归 GPT，不取 Gemini 价',
-           (model_vendor('openai/google/genie-4'), p.key('openai/google/genie-4')), ('codex', None))
+    for model in ('openai/google/genie-4', 'deepseek/google/genie-4'):
+        expect(model + ' 按模型名归 Gemini', (model_vendor(model), p.key(model)), ('gemini', 'gemini/genie-4'))
+    expect('只有模型名里的 deepseek 优先，提供方按厂商表顺序匹配',
+           [model_vendor(m) for m in ('google/gemini-deepseek', 'deepseek/google/some-model', 'openai/google/some-model')],
+           ['deepseek', 'gemini', 'codex'])
     expect('LiteLLM alias_of 继承目标单价，循环/悬空/sample_spec 别名被跳过',
            (p.key('gemini-4-helium'), round(p.cost(Ev('antigravity', 'gemini-4-helium', 0, 1000, 0, 0, 1000, 1000)), 12),
             'alias-cycle-a' in p.cat, 'alias-missing' in p.cat, 'alias-sample' in p.cat),
@@ -1449,6 +1467,10 @@ def self_test():
     pt.add_extra({k: dict(input=9e-6, output=9e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None) for k in ('minimax/minimax-a', 'minimax/MiniMax-B')})
     expect('分段单价：第一段是基础价，超过 32K 按第二段', [round(pt.cost(Ev('zed', 'qwen-t', 0, n, 0, 0, 0, 0)), 9) for n in (32_000, 40_000)], [0.032, 0.08])
     expect('补充表只补缺的，价格表有的不动', [pt.key('minimax-a'), pt.key('minimax/minimax-b')], ['minimax/MiniMax-A', 'models.dev/minimax/MiniMax-B'])
+    mini = Prices(Prices.from_raw({'MiniMax-M4': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 4e-6}}))
+    mini.add_extra({'minimax/MiniMax-M4': dict(input=8e-7, output=3.1e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None)})
+    expect('LiteLLM 裸名优先于带官方前缀的补充价',
+           (mini.key('minimax/MiniMax-M4'), mini.rates('minimax/MiniMax-M4', False)[0]), ('MiniMax-M4', 2e-6))
 
     # 高峰低谷：2026-12-21 是周一
     def ds(*when):
@@ -1460,9 +1482,9 @@ def self_test():
     for relay in ('dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017'):
         expect(relay + ' 优先按别名配到官方 Flash，低谷减半',
                (p.key(relay), p.rates(relay, False, low)[0]), ('deepseek/deepseek-v4-flash', 1.5e-7))
-    hosted = 'tencent/deepseek-v4-pro-202606'
-    expect('只有第三方托管价时使用完整条目，高峰和低谷单价相同',
-           (p.key(hosted), p.rates(hosted, False, peak)[0], p.rates(hosted, False, low)[0]), (hosted, 1.32e-6, 1.32e-6))
+    for hosted in ('tencent/deepseek-v4-pro-202606', 'deepseek-proxy/deepseek-v4-pro-202606'):
+        expect(hosted + ' 只有第三方托管价时使用完整条目，高峰和低谷单价相同',
+               (p.key(hosted), p.rates(hosted, False, peak)[0], p.rates(hosted, False, low)[0]), (hosted, 1.32e-6, 1.32e-6))
     expect('厂商只看模型名，认不出才看提供方和客户端', [tool_id(Ev(t, m, 0, 0, 0, 0, 0, 0)) for t, m in (
         ('codex', 'claude-x'), ('zed', 'openai-compatible/Qwen3-Max'), ('zed', 'x-ai/some'), ('codex', 'internal'), ('antigravity', 'internal'), ('claude', 'internal'))],
         ['claude', 'qwen', 'grok', 'codex', 'gemini', 'other'])

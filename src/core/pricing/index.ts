@@ -1,5 +1,5 @@
-// 先试带官方前缀的完整名，再试去掉提供方的名字、加官方前缀的名字，依次去后缀重试。
-// Claude 还会把版本号里的点换成横线再试。别名按同样顺序查，最后才试小写完整原名。
+// 先试带官方前缀的完整名，再试裸名、加官方前缀的名字，依次去后缀重试。Claude 还会把版本号里的点换成横线再试。
+// 完整名只命中补充表时，以上步骤里的 LiteLLM 条目优先。别名按同样顺序查，最后保留原提供方再试完整名和去后缀的名字。
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { ModelPriceRow, PricingState } from '../../shared/contracts';
@@ -75,40 +75,58 @@ function ratesPerMillion(rates: PriceRates): NonNullable<ModelPriceRow['per1M']>
   };
 }
 
-/** 先试名字本身和官方前缀，再依次去掉后缀重试。 */
-function matchName(names: PriceCatalog['names'], name: string, prefix?: string): string | undefined {
-  const match = (candidate: string) => names.get(candidate) ?? (prefix ? names.get(prefix + candidate) : undefined);
-  let key = match(name);
+/** 保留每一步的名字，例如先试 preview-high，再试 preview。 */
+function* nameVariants(name: string) {
+  yield name;
   for (const suffix of SUFFIXES) {
-    if (key !== undefined) break;
     const shortened = name.replace(suffix, '');
     if (shortened === name) continue;
     name = shortened;
-    key = match(name);
+    yield name;
   }
-  return key;
 }
 
 function findPrice({ names, models }: PriceCatalog, model: string): { price: ModelPrice; matchedKey: string } | null {
   const lookup = (initial: string) => {
-    const full = initial.toLowerCase();
     const vendor = findVendor(initial);
-    if (!vendor) return matchName(names, full);
+    if (!vendor) return undefined;
 
+    const full = initial.toLowerCase();
     const prefix = vendor.pricePrefix;
-    if (full.startsWith(prefix) && names.has(full)) return names.get(full);
+    const official = full.startsWith(prefix) ? names.get(full) : undefined;
+    if (official !== undefined && !official.startsWith(EXTRA_KEY_PREFIX)) return official;
+
+    // 加回官方前缀时可能再次命中同一条补充价，继续找完 LiteLLM 的候选再用它。
+    const match = (candidate: string) => {
+      const key = names.get(candidate);
+      return official !== undefined && key?.startsWith(EXTRA_KEY_PREFIX) ? undefined : key;
+    };
+    const matchName = (name: string) => {
+      for (const variant of nameVariants(name)) {
+        const key = match(variant) ?? match(prefix + variant);
+        if (key !== undefined) return key;
+      }
+      return undefined;
+    };
     const name = bareModelName(initial);
-    const key = matchName(names, name, prefix);
-    if (key !== undefined || vendor.id !== 'claude') return key;
-    const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
-    return dashed === name ? undefined : matchName(names, dashed, prefix);
+    let key = matchName(name);
+    if (key === undefined && vendor.id === 'claude') {
+      const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
+      if (dashed !== name) key = matchName(dashed);
+    }
+    return key ?? official;
   };
 
   let matchedKey = lookup(model);
   if (matchedKey === undefined) {
     const name = bareModelName(model);
     if (Object.hasOwn(PRICE_ALIASES, name)) matchedKey = lookup(PRICE_ALIASES[name]!);
-    matchedKey ??= names.get(model.toLowerCase());
+  }
+  if (matchedKey === undefined) {
+    for (const full of nameVariants(model.toLowerCase())) {
+      matchedKey = names.get(full);
+      if (matchedKey !== undefined) break;
+    }
   }
   return matchedKey === undefined ? null : { price: models.get(matchedKey)!, matchedKey };
 }
