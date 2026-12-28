@@ -7,6 +7,7 @@ import { getOverview } from '../../../src/core/analytics/dashboard';
 import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
 import { NetError, type GuardedHttp } from '../../../src/core/net/guarded-fetch';
 import { LITELLM_URL, PricingService, type PricingServiceDeps } from '../../../src/core/pricing';
+import * as catalog from '../../../src/core/pricing/catalog';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { PriceOverride, PriceRates, PriceTier, TokenCounts, Tool } from '../../../src/core/types';
 import { event } from '../analytics/fixtures';
@@ -297,6 +298,26 @@ describe('价格表更新', () => {
     });
   });
 
+  it('带后缀的补充价只让位给 LiteLLM 中未去后缀的同名裸名', async () => {
+    const price = { ...minimalPrice, input: 5e-6, maxInputTokens: null, longContext: null };
+    const addExtra = catalog.withExtraPrices;
+    const spy = vi.spyOn(catalog, 'withExtraPrices').mockImplementationOnce((table) => addExtra(table, [
+      ['dashscope/qwen3-max-thinking', price],
+      ['anthropic/claude-test-5.2-preview', price],
+    ]));
+    onTestFinished(() => spy.mockRestore());
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(), 'dashscope/qwen3-max': bareRates, 'claude-test-5.2': bareRates, 'claude-test-5-2-preview': bareRates,
+    }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    for (const model of ['dashscope/qwen3-max-thinking', 'qwen3-max-thinking', 'openrouter/qwen/qwen3-max-thinking']) {
+      expect(service.resolve(model)).toMatchObject({
+        matchedKey: 'models.dev/dashscope/qwen3-max-thinking', source: 'bundled', price: { base: { input: 5e-6 } },
+      });
+    }
+    expect(service.resolve('anthropic/claude-test-5.2-preview')?.matchedKey).toBe('claude-test-5-2-preview');
+  });
+
   it('支持解析 LiteLLM 的 alias_of 别名，并安全跳过循环、悬空和超深引用', async () => {
     const raw = fullTable();
     Object.assign(raw, {
@@ -477,6 +498,7 @@ describe('模型匹配、费用和设置行', () => {
     ['zed', 'reseller/kimi-k8', null],
     ['zed', 'reseller/kimi-k3', 'moonshot/kimi-k3'],
     ['zed', 'reseller/gpt-reserve', 'gpt-5.6-luna'],
+    ['zed', 'reseller/gpt-reserve-high', 'gpt-5.6-luna'],
     ['zed', 'reseller/claude-test-5.2-preview', 'anthropic/claude-test-5-2'],
     ['zed', 'reseller/claude-other-5.2-preview', 'claude-other-5.2'],
     ['zed', 'gpt-test-5.2', null],
@@ -511,6 +533,7 @@ describe('模型匹配、费用和设置行', () => {
       matchedKey: 'gpt-reserve',
       source: 'litellm',
     });
+    expect(service.resolve('gpt-reserve-high')?.matchedKey).toBe('gpt-reserve');
   });
 
   it('计算 Claude 的两种缓存写入和 Codex 的缓存读取', () => {
@@ -623,7 +646,11 @@ describe('DeepSeek 分时段计价', () => {
     expect(service.state([{ tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', tokens: 1 }]).rows[0]).toMatchObject({ offPeak: true });
   });
 
-  it.each(['dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017'])(
+  it.each([
+    'dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017',
+    'dashscope/deepseek-v4.1-flash-high', 'dashscope/deepseek-v4.1-flash-thinking',
+    'tencent/deepseek-v4.1-flash-1017-high', 'deepseek-v4.1-flash-high',
+  ])(
     '内置表中 %s 优先按别名配到官方 Flash，低谷减半', (model) => {
       expect(service.state([{ tool: 'dsh', model, tokens: 1 }]).rows[0]).toMatchObject({
         matchedKey: 'deepseek-v4-flash', per1M: { input: 0.3, output: 1.2 }, offPeak: true,
@@ -646,15 +673,22 @@ describe('DeepSeek 分时段计价', () => {
     expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBe(peak);
   });
 
-  it('提供方以 deepseek-pro 开头的第三方托管价也不打低谷折扣', async () => {
-    const model = 'deepseek-proxy/deepseek-v4-pro-202606';
+  it.each([
+    ['deepseek-proxy/deepseek-v4-pro-202606', false],
+    ['deepseek/deepseek-prover-v2', false],
+    ['deepseek-flashlight', false],
+    ['deepseek-flash', true],
+    ['deepseek/deepseek-flash-latest', true],
+    ['deepseek-pro.1', true],
+    ['deepseek-v4-pro', true],
+  ] as const)('%s 的低谷半价标记为 %s', async (model, offPeak) => {
     harness.request.mockResolvedValue(ok({ ...fullTable(), [model]: { ...bareRates, input_cost_per_token: 1.32e-6 } }));
     await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
     expect(service.resolve(model)?.matchedKey).toBe(model);
-    expect(service.split(model).offPeak).toBe(false);
+    expect(service.split(model).offPeak).toBe(offPeak);
     const input = { uncachedInput: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 };
     expect(service.cost(model, input, BASE)).toBeCloseTo(1.32, 12);
-    expect(service.cost(model, input, { ...BASE, offPeak: true })).toBeCloseTo(1.32, 12);
+    expect(service.cost(model, input, { ...BASE, offPeak: true })).toBeCloseTo(offPeak ? 0.66 : 1.32, 12);
   });
 
   it('旧模型、其他厂商和手填的单价不分时段', () => {
