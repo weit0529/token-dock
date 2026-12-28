@@ -6,7 +6,7 @@ describe('按模型名归厂商', () => {
   it.each([
     ['claude', ['claude-opus-5-5', 'anthropic/claude-x', 'us.anthropic.claude-sonnet-5-v1:0']],
     ['codex', ['gpt-5.5', 'openai/o4-mini', 'o3', 'gpt-5.3-codex', 'openai.gpt-oss-120b', 'codex-auto-review', 'gpt-reserve']],
-    ['gemini', ['gemini-3.1-pro-preview', 'google/gemma-3']],
+    ['gemini', ['gemini-3.1-pro-preview', 'google/gemma-3', 'nano-banana-pro-preview', 'relay/Nano-Banana-Latest']],
     ['deepseek', ['deepseek/deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-r1-distill-llama-70b']],
     ['glm', ['glm-5.4', 'z-ai/glm-5.3-flash', 'zai-org/GLM-5']],
     ['kimi', ['kimi-k3.1-pro', 'moonshotai/Kimi-K3', 'moonshot-v1-128k']],
