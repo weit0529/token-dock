@@ -51,7 +51,6 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
 - **Cost**:
   - Converted to USD using LiteLLM's public pricing table, updated once daily; pricing depends only on the model and uses each vendor's official rates, regardless of client or channel. Where LiteLLM has no official rate yet, the app falls back to official rates from models.dev that ship with it; anything still missing can be priced manually in Settings;
   - Models priced in tiers by input length use at most two tiers: when there are three or more, longer requests are still charged at the second tier, which slightly underestimates them;
-  - After a model's price changes, earlier usage keeps the old price (split at midnight of the day the new table was fetched). If the table was merely correcting a wrong price, click 「全部按现价」(Use current price for all) on the 「模型价格」(Model prices) tab;
   - DeepSeek is priced by its official peak and off-peak hours (off-peak is half price); Chinese public holidays are not treated separately;
   - Calculated at API rates, not your actual subscription cost.
 - **Settings**: Position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), 「显示方式」(Display mode) and 「靠边时自动隐藏」(Auto-hide when docked), 「玻璃透明度」(Glass transparency), 「显示工具与排序」(Visible tools and order), model unit prices (on the 「模型价格」(Model prices) tab), 「开机自动启动」(Launch at startup), and 「检查更新」(Check for updates) with the 「自动检查更新」(Check for updates automatically) and 「发现新版本时提醒」(Notify me about new versions) switches (Windows and Apple Silicon macOS).

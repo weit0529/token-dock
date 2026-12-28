@@ -376,8 +376,6 @@ export interface ModelPriceRow {
   hasCatalogPrice: boolean;
   /** 分高峰、低谷计价时为 true：per1M 是高峰价，低谷减半。 */
   offPeak: boolean;
-  /** 价格表里最近一次变价：until（ISO 时间）之前的用量仍按这个旧价算；没变过、手填的为 null。 */
-  priceChange: { until: string; per1M: NonNullable<ModelPriceRow['per1M']> } | null;
   /** 这个模型出现过的外接通道（如 commandcode、zed.dev），用于提示该模型走过第三方/外接 API。 */
   channels?: string[];
 }
@@ -508,8 +506,6 @@ export interface TokenDockApi {
   syncPricing(): Promise<PricingState>;
   /** per1M 为 null 时删掉手填的单价。 */
   setPriceOverride(model: string, per1M: ModelPriceRow['per1M']): Promise<PricingState>;
-  /** 不再保留这个模型以前的旧价，全部用量改按现价算（价格表更正错价时用）。 */
-  clearPriceChanges(model: string): Promise<PricingState>;
   /** 价格表更新或手填单价变了以后通知（仪表盘、设置据此重查）。 */
   onPricingChanged(cb: () => void): () => void;
   /** 设置窗口里要打开哪一页（从仪表盘的「去设置里填单价」来）。 */
@@ -584,7 +580,6 @@ export const IPC = {
   getPricing: 'pricing:get',
   syncPricing: 'pricing:sync',
   setPriceOverride: 'pricing:setOverride',
-  clearPriceChanges: 'pricing:clearChanges',
   pricingChanged: 'pricing:changed',
   settingsTab: 'settings:tab',
   getClaudePlugin: 'claudePlugin:get',
