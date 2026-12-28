@@ -292,6 +292,17 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     expect(logs.filter((line) => line.includes('ZstdFrameError'))).toHaveLength(1);
   });
 
+  it.each([[0, 0], [400, 0], [400, 9]])('尾部 %i 字节坏数据记过后被改写（前面仍坏 %i 字节），新帧不漏', async (junk, still) => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const [a, b, c] = [1, 2, 3].map((n) => frame([message(n)])) as [Buffer, Buffer, Buffer];
+    const ingest = new DshSessionsIngest({ store, dir });
+    await writeFile(file, Buffer.concat([skippable(5000), a, Buffer.alloc(junk || b.length)]));
+    await ingest.poll();
+    await writeFile(file, Buffer.concat([skippable(5000), a, Buffer.alloc(still), b, c, skippable(500)]));
+    await ingest.poll();
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+  });
+
   it('垃圾之后的半帧等补齐，不因文件变化重复报同一处损坏', async () => {
     const file = join(dir, 'session.jsonl.zstd');
     const logs: string[] = [];

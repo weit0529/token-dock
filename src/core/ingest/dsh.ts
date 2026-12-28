@@ -54,6 +54,7 @@ interface Recovery {
   next: number;
   pending: number[];
   reported: boolean;
+  tail?: string;
 }
 
 const MiB = 1024 * 1024;
@@ -609,7 +610,7 @@ export class DshSessionsIngest {
       const { done, tailHash: previousHash, recovery, ...session } = saved;
       state = session;
       position = cursor.offset;
-      resume = recovery;
+      if (recovery && recovery.tail === await tailHash(handle, recovery.next)) resume = recovery;
     }
 
     const reader = /\.zstd?$/.test(file) ? new ZstdReader(handle, info.size, this.limits) : null;
@@ -646,9 +647,9 @@ export class DshSessionsIngest {
     while (position < info.size) {
       if (reader) {
         const hint = resume?.at === position ? resume : undefined;
-        // 搜索跨轮时不用重新解压已确认的坏帧。尾部半帧则在文件有变化时重新验证。
+        // 搜索跨轮时不用重新解压已确认的坏帧。文件有变化时坏处可能已被改写，要重新验证；next 之前的指纹（tail）对不上就从坏处重找。
         const unchanged = cursor?.size === info.size && cursor.mtimeMs === info.mtimeMs;
-        let frame: FrameResult = hint?.reported ? 'broken' : hint && unchanged ? 'partial' : await reader.frameAt(position);
+        let frame: FrameResult = hint && unchanged ? (hint.reported ? 'broken' : 'partial') : await reader.frameAt(position);
         if (typeof frame === 'string') {
           const scan = hint ?? { at: position, next: position + 1, pending: [], reported: false };
           const recovered = await reader.recover(scan, !unchanged);
@@ -657,7 +658,7 @@ export class DshSessionsIngest {
             scan.reported = true;
           }
           if (typeof recovered === 'string') {
-            recovery = scan;
+            recovery = { ...scan, tail: await tailHash(handle, scan.next) };
             done = recovered === 'eof';
             break;
           }
