@@ -1,5 +1,5 @@
 // 先试带官方前缀的完整名，再试裸名、加官方前缀的名字，依次去后缀重试。Claude 还会把版本号里的点换成横线再试。
-// 完整名只命中补充表时，以上步骤里的 LiteLLM 条目优先。别名按同样顺序查，最后保留原提供方再试完整名和去后缀的名字。
+// 裸名及其去后缀的写法命中别名时，按同样顺序查别名指向的模型。最后保留原提供方再试完整名和去后缀的名字。
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { ModelPriceRow, PricingState } from '../../shared/contracts';
@@ -96,31 +96,36 @@ function findPrice({ names, models }: PriceCatalog, model: string): { price: Mod
     const official = full.startsWith(prefix) ? names.get(full) : undefined;
     if (official !== undefined && !official.startsWith(EXTRA_KEY_PREFIX)) return official;
 
-    // 加回官方前缀时可能再次命中同一条补充价，继续找完 LiteLLM 的候选再用它。
-    const match = (candidate: string) => {
-      const key = names.get(candidate);
-      return official !== undefined && key?.startsWith(EXTRA_KEY_PREFIX) ? undefined : key;
-    };
-    const matchName = (name: string) => {
-      for (const variant of nameVariants(name)) {
-        const key = match(variant) ?? match(prefix + variant);
+    const name = bareModelName(initial);
+    const spellings = [name];
+    if (vendor.id === 'claude') {
+      const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
+      if (dashed !== name) spellings.push(dashed);
+    }
+    if (official !== undefined) {
+      // 完整名命中补充表时，只让位给 LiteLLM 的同名裸名，不能去掉 thinking 等独立计价的后缀。
+      for (const spelling of spellings) {
+        const key = names.get(spelling);
+        if (key !== undefined && !key.startsWith(EXTRA_KEY_PREFIX)) return key;
+      }
+      return official;
+    }
+    for (const spelling of spellings) {
+      for (const variant of nameVariants(spelling)) {
+        const key = names.get(variant) ?? names.get(prefix + variant);
         if (key !== undefined) return key;
       }
-      return undefined;
-    };
-    const name = bareModelName(initial);
-    let key = matchName(name);
-    if (key === undefined && vendor.id === 'claude') {
-      const dashed = name.replace(/(\d)\.(?=\d)/g, '$1-');
-      if (dashed !== name) key = matchName(dashed);
     }
-    return key ?? official;
+    return undefined;
   };
 
   let matchedKey = lookup(model);
   if (matchedKey === undefined) {
-    const name = bareModelName(model);
-    if (Object.hasOwn(PRICE_ALIASES, name)) matchedKey = lookup(PRICE_ALIASES[name]!);
+    for (const name of nameVariants(bareModelName(model))) {
+      if (!Object.hasOwn(PRICE_ALIASES, name)) continue;
+      matchedKey = lookup(PRICE_ALIASES[name]!);
+      break;
+    }
   }
   if (matchedKey === undefined) {
     for (const full of nameVariants(model.toLowerCase())) {
