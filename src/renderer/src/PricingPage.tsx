@@ -179,7 +179,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
           <span className="grow"><b className="ptitle">价格表</b><span className="hint">{statusText(state, now)}</span></span>
           <button className="btn small" id="priceSync" disabled={state.syncing} onClick={() => void sync()}>{state.syncing ? '更新中…' : '立即更新'}</button>
         </div>
-        <div className="hint pnote">每日自动从 LiteLLM 公开价格表同步，缺少的官方单价由内置价格表补充。费用按 API 单价折算，不代表订阅实际支出；GPT 等模型的单次输入超过门槛时，按长上下文单价计费；DeepSeek 低谷时段按半价计费。</div>
+        <div className="hint pnote">每日自动从 LiteLLM 公开价格表同步，缺少的官方单价由内置价格表补充。费用按 API 单价折算，不代表订阅实际支出；GPT 等模型的单次输入超过门槛时，按长上下文单价计费；DeepSeek 官方价在低谷时段减半。</div>
       </section>
       <section>
         <h2>已使用模型（{state.rows.length}） <span className="hint">单位：美元 / 百万 token</span></h2>
