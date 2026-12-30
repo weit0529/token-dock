@@ -7,7 +7,8 @@
   Claude：未缓存输入 = input_tokens，缓存写 = cache_creation 的 5 分钟 / 1 小时（没有细分时全算 5 分钟），缓存读，输出。
   Codex：未缓存输入 = input_tokens − cached_input_tokens，缓存读 = cached_input_tokens，缓存写 = cache_write_input_tokens，输出；
   模型取这一行之前最近的 turn_context.model，没有就是 unknown。
-- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 和 ~/.gemini/antigravity-acp/conversations/*.db（编辑器经 ACP 调用）只读打开，
+- Gemini（Antigravity）：只读打开 ~/.gemini/antigravity/conversations/*.db（应用）、
+  ~/.gemini/antigravity-acp/conversations/*.db（编辑器经 ACP 调用）和 ~/.gemini/antigravity-cli/conversations/*.db（CLI），
   steps 里 step_type = 15 的行：metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
   模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。
   用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
@@ -300,7 +301,7 @@ def last_step_index(gen):
 
 
 def antigravity_events(folders, cutoff):
-    """folders：桌面版和编辑器经 ACP 调用时的对话库目录（~/.gemini/antigravity-acp/conversations），格式一样。
+    """folders 包含 Antigravity 应用、ACP 和 CLI 的对话库目录，三者格式相同。
     ACP 的用量行没有模型编号（9.1），名字按步骤序号配：gen_metadata 里 1.20 的 last_step_index 为 L 的那条对应序号 L + 1 的用量行。"""
     events = []
     for path in sorted(p for folder in folders for p in glob.glob(os.path.join(folder, '*.db'))):
@@ -1151,7 +1152,7 @@ def main():
 
     claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
-    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut) \
+    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp', 'antigravity-cli')], hi_cut) \
         + zed_events(zed_threads_file(), hi_cut) + dsh_events(dsh_sessions_dir(), hi_cut) \
         + grok_events(os.environ['GROK_HOME'] if os.path.isabs(os.environ.get('GROK_HOME', '')) else os.path.join(HOME, '.grok'), hi_cut)
     costs = [prices.cost(e) for e in events]
