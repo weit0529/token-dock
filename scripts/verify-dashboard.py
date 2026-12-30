@@ -37,6 +37,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -303,8 +304,11 @@ def last_step_index(gen):
 def antigravity_events(folders, cutoff):
     """folders 包含 Antigravity 应用、ACP 和 CLI 的对话库目录，三者格式相同。
     ACP 的用量行没有模型编号（9.1），名字按步骤序号配：gen_metadata 里 1.20 的 last_step_index 为 L 的那条对应序号 L + 1 的用量行。"""
-    events = []
+    events, seen = [], set()
     for path in sorted(p for folder in folders for p in glob.glob(os.path.join(folder, '*.db'))):
+        # 和主程序一样：刚建、还没写进东西的空库跳过
+        if not any(os.path.exists(p) and os.path.getsize(p) for p in (path, path + '-wal')):
+            continue
         con = sqlite3.connect('file:' + urllib.request.pathname2url(path) + '?mode=ro', uri=True)
         try:
             con.execute('PRAGMA busy_timeout = 2000')
@@ -340,8 +344,10 @@ def antigravity_events(folders, cutoff):
                     u = wire(mb[9], varints=(1, 2, 3, 5))[0]
                 except ValueError:
                     continue
-                if sec is None or 2 not in u or sec * 1000 >= cutoff:
+                # 同一会话可能同时在两个目录，按会话和步骤序号只算一次
+                if sec is None or 2 not in u or sec * 1000 >= cutoff or (os.path.basename(path), idx) in seen:
                     continue
+                seen.add((os.path.basename(path), idx))
                 mid = u.get(1)
                 model = by_step.get(idx, 'gemini-model-0') if mid is None else names.get(mid, f'gemini-model-{mid}')
                 events.append(Ev('antigravity', model, sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
@@ -1317,8 +1323,10 @@ def self_test():
         con.executemany('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', [(acp_gen(b'0', b'gemini-4-neon'),), (acp_gen(b'2', b'gemini-4-carbon'),)])
         con.commit()
         con.close()
+        shutil.copy(os.path.join(tmp, 'b', 'acp.db'), os.path.join(tmp, 'a', 'acp.db'))  # 同一会话在两个目录
+        open(os.path.join(tmp, 'a', 'empty.db'), 'wb').close()  # 刚建的空库
         evs = antigravity_events([os.path.join(tmp, 'a'), os.path.join(tmp, 'b'), os.path.join(tmp, 'missing')], 10 ** 15)
-    expect('Antigravity ACP：按步骤序号配模型名', sorted((e.ts, e.model) for e in evs),
+    expect('Antigravity ACP：按步骤序号配模型名，两个目录的同一会话只算一次，空库跳过', sorted((e.ts, e.model) for e in evs),
            [(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')])
 
     # Zed：累计用量优先，没有时取各轮之和；时间截到毫秒；模型名带提供方（zed.dev 除外）
