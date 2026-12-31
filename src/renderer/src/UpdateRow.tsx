@@ -135,6 +135,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const [pageFailed, setPageFailed] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
   const lastPhase = useRef<string>('');
+  const lastMessage = useRef<string | null>(null);
   const lastMilestone = useRef(0);
   const startedAt = useRef(0);
   /** 从提醒卡片「立即更新」进来：检查阶段不念，开始下载时念「开始下载 x.y.z，完成后将自动重启」 */
@@ -151,6 +152,13 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
     const off = api.onUpdateState((v) => setS(v));
     return () => { alive = false; off(); };
   }, []);
+
+  // 同一阶段里说明换了（比如安装包补齐）：「没能打开浏览器」让位给新说明
+  useEffect(() => {
+    if (!s || s.message === lastMessage.current) return;
+    lastMessage.current = s.message;
+    setPageFailed(false);
+  }, [s]);
 
   // 阶段变了：清掉「正在取消…」「没能打开浏览器」，读屏念一次；下载中只在 25%、50%、75% 念进度
   useEffect(() => {

@@ -15,10 +15,19 @@ const FIELDS: Array<{ key: keyof Per1M; label: string; required: boolean }> = [
   { key: 'cacheRead', label: '缓存读', required: false },
   { key: 'cacheWrite', label: '缓存写', required: false },
 ];
+const FIELD_1H: (typeof FIELDS)[number] = { key: 'cacheWrite1h', label: '1 小时缓存写', required: false };
+/** 1 小时缓存写只有 Claude 有；别家价格表里带了这个单价的也给改，免得有一项算进费用却看不到。 */
+export function fieldsOf(r: ModelPriceRow): typeof FIELDS {
+  return r.tool === 'claude' || r.per1M?.cacheWrite1h != null ? [...FIELDS, FIELD_1H] : FIELDS;
+}
+/** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉。 */
+export function draftText(v: number | null | undefined): string {
+  return v == null ? '' : String(Number(v.toPrecision(12)));
+}
 
 const SAVE_FAILED = '保存失败：后台统计服务无响应，请稍后重试。';
 
-const money = (v: number) => '$' + (v >= 0.01 ? v.toFixed(2) : String(Number(v.toPrecision(3))));
+const money = (v: number) => '$' + (v === 0 || v >= 0.01 ? v.toFixed(2) : String(Number(v.toPrecision(3))));
 
 function priceLine(p: Per1M): string {
   return `输入 ${money(p.input)} · 输出 ${money(p.output)}`
@@ -26,10 +35,12 @@ function priceLine(p: Per1M): string {
     + (p.cacheWrite !== null ? ` · 缓存写 ${money(p.cacheWrite)}` : '');
 }
 
-function sourceText(r: ModelPriceRow): string {
+export function sourceText(r: ModelPriceRow): string {
   if (r.source === 'override') return '自定义';
+  // 补充表的条目名带内部前缀（core/pricing/catalog.ts 的 EXTRA_KEY_PREFIX），不给用户看
+  const key = r.matchedKey?.replace(/^models\.dev\//, '');
   const name = r.source === 'bundled' ? '内置价格表' : 'LiteLLM';
-  return r.matchedKey && r.matchedKey !== r.model ? `${name}（匹配 ${r.matchedKey}）` : name;
+  return key && key !== r.model ? `${name}（匹配 ${key}）` : name;
 }
 
 const OFF_PEAK_TIP = '所列为高峰价。高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00，其余时段减半';
@@ -54,6 +65,8 @@ function parseField(v: string, required: boolean): { ok: true; value: number | n
   const n = Number(t);
   return n >= 0 && n < 10000 ? { ok: true, value: n } : { ok: false };
 }
+
+const rowKey = (r: ModelPriceRow) => `${r.tool}:${r.model}`;
 
 export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
   const [state, setState] = useState<PricingState | null>(null);
@@ -97,19 +110,16 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
 
   function startEdit(r: ModelPriceRow) {
     const p = r.per1M;
-    setDraft({
-      input: p ? String(p.input) : '', output: p ? String(p.output) : '',
-      cacheRead: p?.cacheRead != null ? String(p.cacheRead) : '', cacheWrite: p?.cacheWrite != null ? String(p.cacheWrite) : '',
-    });
+    setDraft(Object.fromEntries(fieldsOf(r).map((f) => [f.key, draftText(p?.[f.key])])));
     setBad(null);
     setSaveFailed(false);
-    setEditing(`${r.tool}:${r.model}`); // 同一模型可能在两个厂商下各一行（如 Codex 和 Claude Code 都用 claude-…），按行区分
+    setEditing(rowKey(r)); // 同一模型可能在两个厂商下各一行（如 Codex 和 Claude Code 都用 claude-…），按行区分
     focusAfter.current = '.edit input';
   }
-  function endEdit(model: string, live?: string) {
+  function endEdit(r: ModelPriceRow, live?: string) {
     setEditing(null);
     setBad(null);
-    focusAfter.current = `[data-pedit="${CSS.escape(model)}"]`;
+    focusAfter.current = `[data-pedit="${CSS.escape(rowKey(r))}"]`;
     if (live) onLive(live);
   }
   async function override(model: string, per1M: Per1M | null): Promise<boolean> {
@@ -125,7 +135,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
   }
   async function save(r: ModelPriceRow) {
     const out: Partial<Record<keyof Per1M, number | null>> = {};
-    for (const f of FIELDS) {
+    for (const f of fieldsOf(r)) {
       const v = parseField(draft[f.key] ?? '', f.required);
       if (!v.ok) {
         setBad(f.key);
@@ -134,12 +144,11 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
       }
       out[f.key] = v.value;
     }
-    // 1 小时缓存写价界面上不改，保存时沿用原来的（审查第 1 轮第 10 条：写成 null 会让 Claude 的 1 小时写改按 5 分钟写的价算）
-    const per1M: Per1M = { input: out.input!, output: out.output!, cacheRead: out.cacheRead ?? null, cacheWrite: out.cacheWrite ?? null, cacheWrite1h: r.per1M?.cacheWrite1h ?? null };
-    if (await override(r.model, per1M)) endEdit(r.model, '已保存，费用已按新单价重算');
+    const per1M: Per1M = { input: out.input!, output: out.output!, cacheRead: out.cacheRead ?? null, cacheWrite: out.cacheWrite ?? null, cacheWrite1h: out.cacheWrite1h ?? null };
+    if (await override(r.model, per1M)) endEdit(r, '已保存，费用已按新单价重算');
   }
   async function reset(r: ModelPriceRow) {
-    if (await override(r.model, null)) endEdit(r.model, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
+    if (await override(r.model, null)) endEdit(r, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
   }
   async function sync() {
     if (!state || state.syncing) return;
@@ -186,17 +195,17 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
         <ul className="mlist">
           {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex、Antigravity、Zed、DSH 或 Grok Build 后将在此显示。</li>}
           {state.rows.map((r) => {
-            const isEditing = editing === `${r.tool}:${r.model}`;
+            const isEditing = editing === rowKey(r);
             const longTip = r.longContext && r.source !== 'override'
               ? `超过 ${(r.longContext.threshold / 10000).toFixed(1).replace(/\.0$/, '')} 万 token 时：输入 ${money(r.longContext.per1M.input)} · 输出 ${money(r.longContext.per1M.output)}${r.longContext.per1M.cacheRead !== null ? ` · 缓存读 ${money(r.longContext.per1M.cacheRead)}` : ''}`
               : null;
             const btn = isEditing ? null : (
-              <button className="btn small" data-pedit={r.model} aria-label={`${r.per1M ? '编辑' : '设置'} ${r.model} 的单价`} onClick={() => startEdit(r)}>
+              <button className="btn small" data-pedit={rowKey(r)} aria-label={`${r.per1M ? '编辑' : '设置'} ${r.model} 的单价`} onClick={() => startEdit(r)}>
                 {r.per1M ? '编辑单价' : '设置单价'}
               </button>
             );
             return (
-              <li key={`${r.tool}:${r.model}`}>
+              <li key={rowKey(r)}>
                 <div className="r1">
                   <span>{r.model}</span><span className="tool">{VENDOR_STYLES[r.tool].name}</span>
                   {r.per1M && <span className="src">· {sourceText(r)}</span>}
@@ -218,11 +227,11 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                     aria-label={`${r.model} 的单价`}
                     onKeyDown={(e) => {
                       // Esc 只取消这一行，不关设置窗口；Enter 保存
-                      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endEdit(r.model); }
+                      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endEdit(r); }
                       if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); void save(r); }
                     }}
                   >
-                    {FIELDS.map((f) => (
+                    {fieldsOf(r).map((f) => (
                       <label key={f.key}>
                         {f.label}{f.required ? '' : '（选填）'}
                         <input
@@ -240,14 +249,14 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                       {bad
                         ? <span className="hint err" id="perr">{badText}</span>
                         : saveFailed ? <span className="hint err">{SAVE_FAILED}</span>
-                        : <span className="hint">单位：美元 / 百万 token；缓存单价留空时按输入价计算{r.longContext ? '。自定义后将统一按此单价计费，不再区分长上下文' : r.offPeak ? '。自定义后将统一按此单价计费，不再区分高峰和低谷' : ''}</span>}
+                        : <span className="hint">单位：美元 / 百万 token；缓存单价留空时按输入价计算{fieldsOf(r).includes(FIELD_1H) ? '，1 小时缓存写留空时按缓存写计算' : ''}{r.longContext ? '。自定义后将统一按此单价计费，不再区分长上下文' : r.offPeak ? '。自定义后将统一按此单价计费，不再区分高峰和低谷' : ''}</span>}
                     </div>
                     <div className="acts">
                       {r.source === 'override' && (
                         <button className="btn small" onClick={() => void reset(r)}>{r.hasCatalogPrice ? '恢复默认单价' : '清除自定义单价'}</button>
                       )}
                       <span className="grow" />
-                      <button className="btn small" onClick={() => endEdit(r.model)}>取消</button>
+                      <button className="btn small" onClick={() => endEdit(r)}>取消</button>
                       <button className="btn small primary" onClick={() => void save(r)}>保存</button>
                     </div>
                   </div>
