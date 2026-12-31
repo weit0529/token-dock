@@ -331,6 +331,9 @@ select option { background: var(--surface); }
 .mlist .edit { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; padding: 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.05); }
 .mlist .edit label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-s); color: var(--text-2); }
 .mlist .edit input { width: 100%; font: inherit; font-size: var(--fs-m); color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; padding: 3px 6px; font-variant-numeric: tabular-nums; }
+/* 第 5 格「1 小时缓存写（选填）」：标签占两列不折行，输入框仍和上一行一样宽 */
+.mlist .edit label:nth-of-type(5) { grid-column: span 2; }
+.mlist .edit label:nth-of-type(5) input { width: calc(50% - 4px); }
 .mlist .edit input:focus-visible { outline: 2px solid #8fb3ff; outline-offset: 1px; }
 .mlist .edit input[aria-invalid=true] { border-color: var(--low); }
 .mlist .edit .acts { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
