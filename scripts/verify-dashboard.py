@@ -1324,10 +1324,11 @@ def self_test():
         con.commit()
         con.close()
         shutil.copy(os.path.join(tmp, 'b', 'acp.db'), os.path.join(tmp, 'a', 'acp.db'))  # 同一会话在两个目录
+        shutil.copy(os.path.join(tmp, 'b', 'acp.db'), os.path.join(tmp, 'b', 'only-b.db'))  # 只在第二个目录的会话，步骤序号相同
         open(os.path.join(tmp, 'a', 'empty.db'), 'wb').close()  # 刚建的空库
         evs = antigravity_events([os.path.join(tmp, 'a'), os.path.join(tmp, 'b'), os.path.join(tmp, 'missing')], 10 ** 15)
     expect('Antigravity ACP：按步骤序号配模型名，两个目录的同一会话只算一次，空库跳过', sorted((e.ts, e.model) for e in evs),
-           [(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')])
+           sorted([(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')] * 2))
 
     # Zed：累计用量优先，没有时取各轮之和；时间截到毫秒；模型名带提供方（zed.dev 除外）
     with tempfile.TemporaryDirectory() as tmp:
