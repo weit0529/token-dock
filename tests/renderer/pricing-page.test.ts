@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import type { ModelPriceRow } from '../../src/shared/contracts';
 
 vi.stubGlobal('window', { tokendock: new Proxy({}, { get: () => () => () => undefined }) });
-const { draftText, fieldsOf, invalidText, sourceText } = await import('../../src/renderer/src/PricingPage');
+const { draftText, fieldsOf, invalidText, sourceText, thresholdText } = await import('../../src/renderer/src/PricingPage');
 
 const row = (over: Partial<ModelPriceRow>): ModelPriceRow => ({
   tool: 'qwen', model: 'qwen4-35b-a3b', tokens: 1, source: 'bundled', matchedKey: null, longContext: null, hasCatalogPrice: false, offPeak: false,
@@ -21,7 +21,12 @@ it('编辑框预填的单价没有浮点误差，空的单价预填成空', () =
   expect(draftText(1e-7 * 1_000_000)).toBe('0.1');
   expect(draftText(0)).toBe('0');
   expect(draftText(12.345)).toBe('12.345');
+  expect(draftText(9999.9999999999)).toBe('9999.9999999999');
   expect(draftText(null)).toBe('');
+});
+
+it('长上下文门槛不是整千的写原数', () => {
+  expect([200_000, 272_000, 128_000, 32_768].map(thresholdText)).toEqual(['20 万', '27.2 万', '12.8 万', '32,768']);
 });
 
 it('每一格填错都有对应的提示，1 小时缓存写也有', () => {

@@ -16,17 +16,18 @@ export function FeeHint({ text, children }: { text: string; children: ReactNode 
     setOpen(true);
   };
 
-  // 只靠鼠标悬停展开时焦点不在这里，所以听整个页面的 Esc
+  // 只靠鼠标悬停展开时焦点不在这里，所以听整个页面的 Esc；捕获阶段听，免得被焦点所在的圆环、列表先拦下
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      e.stopPropagation();
       // 焦点在展开的按钮上：收起后按钮会消失，先把焦点还给提示（聚焦会再展开，所以最后才收起）
       if (root.current?.contains(document.activeElement)) trigger.current?.focus();
       close();
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
   }, [open]);
 
   return (

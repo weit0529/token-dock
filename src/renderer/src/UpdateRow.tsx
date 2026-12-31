@@ -133,6 +133,8 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const [s, setS] = useState<UpdateState | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [pageFailed, setPageFailed] = useState(false);
+  /** 阶段或说明每变一次加一：打开浏览器的结果回来得晚，就不再盖住新的说明 */
+  const shown = useRef(0);
   const rowRef = useRef<HTMLElement | null>(null);
   const lastPhase = useRef<string>('');
   const lastMessage = useRef<string | null>(null);
@@ -157,6 +159,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   useEffect(() => {
     if (!s || s.message === lastMessage.current) return;
     lastMessage.current = s.message;
+    shown.current++;
     setPageFailed(false);
   }, [s]);
 
@@ -168,6 +171,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
       lastPhase.current = s.phase;
       lastMilestone.current = 0;
       setCancelling(false);
+      shown.current++;
       setPageFailed(false);
       // 刚打开设置时不念平时的状态；更新失败自动打开时要念出原因（下面单独处理）
       if (accepted.current && (s.phase === 'checking' || s.phase === 'downloading')) {
@@ -291,7 +295,11 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const pageBtn = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
   const skipBtn = canSkip(s);
   const restoreBtn = canRestore(s);
-  const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
+  const openPage = () => {
+    const at = shown.current;
+    const done = (ok: boolean) => { if (at === shown.current) setPageFailed(!ok); };
+    void api.openReleasePage().then((r) => done(r.ok), () => done(false));
+  };
 
   const bar = barOf(s);
 

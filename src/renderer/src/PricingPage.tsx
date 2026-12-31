@@ -23,9 +23,9 @@ export function fieldsOf(r: ModelPriceRow): typeof FIELDS {
 export function invalidText(key: keyof Per1M): string {
   return `请输入 0 以上、小于 10000 的有效${[...FIELDS, FIELD_1H].find((f) => f.key === key)!.label}单价`;
 }
-/** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉。 */
+/** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉；误差只在第 16 位，前 15 位照原样。 */
 export function draftText(v: number | null | undefined): string {
-  return v == null ? '' : String(Number(v.toPrecision(12)));
+  return v == null ? '' : String(Number(v.toPrecision(15)));
 }
 
 const SAVE_FAILED = '保存失败：后台统计服务无响应，请稍后重试。';
@@ -44,6 +44,11 @@ export function sourceText(r: ModelPriceRow): string {
   const key = r.matchedKey?.replace(/^models\.dev\//, '');
   const name = r.source === 'bundled' ? '内置价格表' : 'LiteLLM';
   return key && key !== r.model ? `${name}（匹配 ${key}）` : name;
+}
+
+/** 长上下文门槛：整千的写成「27.2 万」，其他的写原数（32768 写成 3.3 万会差出两百多）。 */
+export function thresholdText(n: number): string {
+  return n % 1000 === 0 ? `${String(n / 10000)} 万` : n.toLocaleString('en-US');
 }
 
 const OFF_PEAK_TIP = '所列为高峰价。高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00，其余时段减半';
@@ -200,7 +205,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
           {state.rows.map((r) => {
             const isEditing = editing === rowKey(r);
             const longTip = r.longContext && r.source !== 'override'
-              ? `超过 ${(r.longContext.threshold / 10000).toFixed(1).replace(/\.0$/, '')} 万 token 时：输入 ${money(r.longContext.per1M.input)} · 输出 ${money(r.longContext.per1M.output)}${r.longContext.per1M.cacheRead !== null ? ` · 缓存读 ${money(r.longContext.per1M.cacheRead)}` : ''}`
+              ? `超过 ${thresholdText(r.longContext.threshold)} token 时：输入 ${money(r.longContext.per1M.input)} · 输出 ${money(r.longContext.per1M.output)}${r.longContext.per1M.cacheRead !== null ? ` · 缓存读 ${money(r.longContext.per1M.cacheRead)}` : ''}`
               : null;
             const btn = isEditing ? null : (
               <button className="btn small" data-pedit={rowKey(r)} aria-label={`${r.per1M ? '编辑' : '设置'} ${r.model} 的单价`} onClick={() => startEdit(r)}>
