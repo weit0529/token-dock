@@ -2068,6 +2068,10 @@ def self_test():
         expect(f'{name} 不能漏掉费用占比', bool(share_group_errors(wrong, {}, daily[name], 100, 180e-6)), True)
     skips = []
     old_share = {'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}
+    with contextlib.suppress(ValueError):
+        failures.append(f'长度超出末尾的截断记录应报错，wire 却读出 {wire(bytes([18, 5, 97, 98]), blobs=(2,))}')
+    with contextlib.suppress(ValueError):
+        failures.append(f'长度超出末尾的截断记录应报错，repeated_blobs 却读出 {repeated_blobs(bytes([18, 5, 97, 98]), 2)}')
     growing, done = [('d2', 5), ('d2', 9)], [('d1', 9), ('d1', 9)]
     expect('峰值日：今天还在涨时落在两个截止点之间算对，过完的日子要一模一样',
            [peak_ok({'date': d, 'tokens': n}, *pair) for d, n, pair in (('d2', 7, growing), ('d2', 10, growing), ('d1', 9, done), ('d1', 8, done), ('d3', 9, done))],
