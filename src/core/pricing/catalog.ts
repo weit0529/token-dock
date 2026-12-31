@@ -31,10 +31,10 @@ function numberOrNull(value: unknown): number | null {
 function trimLongContext(price: Record<string, unknown>): StoredPrice['longContext'] {
   let smallest: { threshold: number; tier: string; input: number } | null = null;
   for (const [field, input] of Object.entries(price)) {
-    const tier = /^input_cost_per_token_above_(\d+)k_tokens$/.exec(field)?.[1];
+    const tier = /^input_cost_per_token_above_(\d+k?)_tokens$/.exec(field)?.[1];
     if (tier === undefined || typeof input !== 'number') continue;
 
-    const threshold = Number(tier) * 1000;
+    const threshold = tier.endsWith('k') ? Number(tier.slice(0, -1)) * 1000 : Number(tier);
     if (Number.isSafeInteger(threshold) && (smallest === null || threshold < smallest.threshold)) {
       smallest = { threshold, tier, input };
     }
@@ -42,7 +42,7 @@ function trimLongContext(price: Record<string, unknown>): StoredPrice['longConte
 
   if (smallest === null) return null;
   const { threshold, tier, input } = smallest;
-  const suffix = `_above_${tier}k_tokens`;
+  const suffix = `_above_${tier}_tokens`;
   const output = numberOrNull(price[`output_cost_per_token${suffix}`]);
   if (output === null) return null;
 
@@ -64,12 +64,16 @@ function flattenTiers(price: Record<string, unknown>): Record<string, unknown> {
   if (!isRecord(first) || !Array.isArray(first.range) || first.range[0] !== 0) return price;
   const flat = { ...price, ...first };
   const threshold: unknown = first.range[1];
-  if (!isRecord(second) || typeof threshold !== 'number' || threshold % 1000 !== 0) return flat;
-  const suffix = `_above_${threshold / 1000}k_tokens`;
+  if (!isRecord(second) || typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold <= 0) return flat;
+  const suffix = `_above_${threshold}_tokens`;
   return { ...flat, ...Object.fromEntries(Object.entries(second).map(([field, rate]) => [field + suffix, rate])) };
 }
 
 const MAX_ALIAS_DEPTH = 8;
+
+function hasDirectRates(entry: unknown): boolean {
+  return isRecord(entry) && typeof entry.input_cost_per_token === 'number' && typeof entry.output_cost_per_token === 'number';
+}
 
 /** 解析 LiteLLM 的 alias_of 别名链（如 gemini/gemini-4-helium -> gemini/gemini-helium），防止循环与超深引用。 */
 function resolveRawEntry(raw: Record<string, unknown>, model: string): Record<string, unknown> | null {
@@ -80,22 +84,22 @@ function resolveRawEntry(raw: Record<string, unknown>, model: string): Record<st
     if (current === 'sample_spec' || seen.has(current) || !Object.hasOwn(raw, current)) return null;
     const entry = raw[current];
     if (!isRecord(entry)) return null;
+    const target = entry.alias_of;
+    // 自带普通单价就到此为止，连缓存价和长上下文门槛也不从目标继承。
+    if (hasDirectRates(entry) || typeof target !== 'string' || target.length === 0) {
+      if (chain.length === 0) return entry;
+      const merged = { ...entry };
+      for (let i = chain.length - 1; i >= 0; i--) Object.assign(merged, chain[i]);
+      return merged;
+    }
     seen.add(current);
     chain.push(entry);
-    const target = entry.alias_of;
-    if (typeof target !== 'string' || target.length === 0) break;
     current = target;
   }
-  const last = chain[chain.length - 1];
-  if (!last || (typeof last.alias_of === 'string' && last.alias_of.length > 0)) return null;
-  if (chain.length === 1) return last;
-  const merged: Record<string, unknown> = {};
-  for (let i = chain.length - 1; i >= 0; i--) Object.assign(merged, chain[i]);
-  return merged;
+  return null;
 }
 
-function trimPrices(raw: unknown): PriceEntries {
-  if (!isRecord(raw)) return [];
+function trimPrices(raw: Record<string, unknown>): PriceEntries {
   const entries: PriceEntries = [];
   for (const model of Object.keys(raw)) {
     const entry = resolveRawEntry(raw, model);
@@ -132,10 +136,12 @@ function hasValidRates(price: unknown): boolean {
 }
 
 export function validateDownload(raw: unknown): PriceEntries | null {
+  if (!isRecord(raw)) return null;
   const entries = trimPrices(raw);
   if (entries.length < 1000) return null;
 
   const valid: PriceEntries = [];
+  let directCount = 0;
   let referenceCount = 0;
   for (const entry of entries) {
     const [model, price] = entry;
@@ -146,10 +152,13 @@ export function validateDownload(raw: unknown): PriceEntries | null {
     }
 
     valid.push(entry);
-    if (reference) referenceCount++;
+    // 别名照常用于查价，完整性门槛只算原表中自带有效输入、输出单价的条目。
+    if (hasDirectRates(raw[model])) {
+      directCount++;
+      if (reference) referenceCount++;
+    }
   }
-  // 去掉单价不合法的条目后还要够 1000 条（审查第 1 轮第 9 条：只数原始条目时，大半坏掉的表也能把好表换掉）
-  return referenceCount >= 9 && valid.length >= 1000 ? valid : null;
+  return referenceCount >= 9 && directCount >= 1000 ? valid : null;
 }
 
 function isStoredPrice(price: unknown): price is StoredPrice {

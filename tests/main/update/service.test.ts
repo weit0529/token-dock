@@ -363,14 +363,17 @@ it('解压后复查预检失败时清理工作目录，不启动替换脚本也�
   await expectClean();
 });
 
-it('校验文件格式错误时不下载 zip，清理工作目录并报 bad-release', async () => {
+it('校验文件格式错误时不下载 zip，静默确认附件信息也不能改掉 bad-release 说明', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase, expectClean } = await setup(dir.path);
   deps.downloadFile.mockImplementationOnce(async ({ dest }) => { await writeFile(dest, 'invalid'); });
   service.start();
-  expect(await atPhase('error')).toMatchObject({
+  const failed = await atPhase('error');
+  expect(failed).toMatchObject({
     errorCode: 'bad-release', message: badReleaseMessage, showDownloadPage: true, canRetry: true,
   });
+  expect(await service.checkSilently()).toMatchObject({ kind: 'success' });
+  expect(service.getState()).toEqual(failed);
   expect(deps.downloadFile.mock.calls.map(([options]) => options.name)).toEqual([release.sha256.name]);
   await expectClean();
 });
@@ -861,6 +864,62 @@ it.each([
   expect(deps.notify).toHaveBeenCalledExactlyOnceWith('0.7.3');
   await service.checkSilently();
   expect(deps.send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['404', '退回本机版本', '再次缺附件'])('附件补齐后，断网和限流保留说明，%s 时改为最新结果', async (which) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path);
+  await useRealReleaseParser();
+  const incomplete = releaseJson(targetVersion);
+  incomplete.assets.pop();
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: incomplete })
+    .mockResolvedValue({ kind: 'json', json: releaseJson(targetVersion) });
+  service.start();
+  const failed = await atPhase('error');
+  expect(failed.errorCode).toBe('no-asset');
+  await service.checkSilently();
+  const complete = service.getState();
+  expect(complete.message).toContain('现在已经齐全');
+
+  for (const code of ['network', 'rate-limited'] as const) {
+    deps.fetchLatestRelease.mockRejectedValueOnce(new TransportError(code, 'synthetic'));
+    await service.checkSilently();
+    expect(service.getState()).toEqual(complete);
+  }
+  deps.send.mockClear();
+  if (which === '404') deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'not-found' });
+  else deps.fetchLatestRelease.mockResolvedValueOnce({
+    kind: 'json', json: which === '再次缺附件' ? incomplete : releaseJson(currentVersion),
+  });
+  await service.checkSilently();
+  if (which === '再次缺附件') expect(service.getState()).toEqual(failed);
+  else expect(service.getState()).toMatchObject({
+    phase: 'up-to-date', remoteVersion: which === '404' ? null : currentVersion, targetVersion: null,
+    availableVersion: null, message: null, errorCode: null, canRetry: false,
+  });
+  expect(deps.send).toHaveBeenCalledExactlyOnceWith(service.getState());
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+});
+
+it.each(['no-asset', 'bad-release'])('跳过期间 %s 的附件补齐，恢复提醒时说明已更新，不联网也不弹卡', async (code) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, targetVersion);
+  await useRealReleaseParser();
+  const json = releaseJson(targetVersion);
+  if (code === 'no-asset') json.assets.pop();
+  else json.assets[0]!.size = 0;
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json })
+    .mockResolvedValue({ kind: 'json', json: releaseJson(targetVersion) });
+  service.start();
+  expect(await atPhase('error')).toMatchObject({ errorCode: code, targetVersion });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ availableVersion: null, skippedVersion: targetVersion });
+  expect(service.clearSkippedVersion()).toMatchObject({
+    availableVersion: targetVersion, skippedVersion: null, message: expect.stringContaining(`${targetVersion} 现在已经齐全`),
+  });
+  expect(deps.fetchLatestRelease).toHaveBeenCalledTimes(2);
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+  expect(deps.notify).not.toHaveBeenCalled();
 });
 
 it('从 0.7.2 的标记开始更新，下载 0.7.3 时断网，静默查到同版仍保留网络错误说明', async () => {
