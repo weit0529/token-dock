@@ -866,17 +866,32 @@ it.each([
   expect(deps.send).toHaveBeenCalledTimes(1);
 });
 
-it.each(['404', '退回本机版本', '再次缺附件'])('附件补齐后，断网和限流保留说明，%s 时改为最新结果', async (which) => {
+it.each([
+  ['404', null, 'success'],
+  ['退回本机版本', currentVersion, 'success'],
+  ['再次缺附件', targetVersion, 'incomplete'],
+  ['同版附件大小为 0', targetVersion, 'failure'],
+  ['其他版本缺附件', '0.5.0', 'incomplete'],
+  ['其他版本附件大小为 0', '0.5.0', 'failure'],
+] as const)('附件补齐后，断网和限流保留说明，%s 时改为最新结果', async (_, version, kind) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
-  const { service, deps, atPhase } = await setup(dir.path);
+  const { service, deps, atPhase, advanceTime } = await setup(dir.path);
   await useRealReleaseParser();
+  const idle = service.getState();
   const incomplete = releaseJson(targetVersion);
   incomplete.assets.pop();
+  const json = version === null ? null : releaseJson(version);
+  if (json && kind === 'incomplete') json.assets.pop();
+  if (json && kind === 'failure') json.assets[0]!.size = 0;
   deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: incomplete })
-    .mockResolvedValue({ kind: 'json', json: releaseJson(targetVersion) });
+    .mockResolvedValue(json ? { kind: 'json', json } : { kind: 'not-found' });
   service.start();
   const failed = await atPhase('error');
   expect(failed.errorCode).toBe('no-asset');
+  expect((await service.checkSilently()).kind).toBe(kind);
+  expect(service.getState()).toEqual(failed);
+
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: releaseJson(targetVersion) });
   await service.checkSilently();
   const complete = service.getState();
   expect(complete.message).toContain('现在已经齐全');
@@ -887,17 +902,19 @@ it.each(['404', '退回本机版本', '再次缺附件'])('附件补齐后，断
     expect(service.getState()).toEqual(complete);
   }
   deps.send.mockClear();
-  if (which === '404') deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'not-found' });
-  else deps.fetchLatestRelease.mockResolvedValueOnce({
-    kind: 'json', json: which === '再次缺附件' ? incomplete : releaseJson(currentVersion),
-  });
-  await service.checkSilently();
-  if (which === '再次缺附件') expect(service.getState()).toEqual(failed);
-  else expect(service.getState()).toMatchObject({
-    phase: 'up-to-date', remoteVersion: which === '404' ? null : currentVersion, targetVersion: null,
+  deps.notify.mockClear();
+  advanceTime(60_000);
+  expect((await service.checkSilently()).kind).toBe(kind);
+  if (kind === 'success') expect(service.getState()).toMatchObject({
+    phase: 'up-to-date', remoteVersion: version, targetVersion: null,
     availableVersion: null, message: null, errorCode: null, canRetry: false,
   });
+  else if (version !== targetVersion) expect(service.getState()).toEqual(idle);
+  else if (kind === 'incomplete') expect(service.getState()).toEqual(failed);
+  else expect(service.getState()).toEqual({ ...failed, errorCode: 'bad-release', message: badReleaseMessage });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: kind === 'success' ? now + 60_000 : now, latestVersion: null });
   expect(deps.send).toHaveBeenCalledExactlyOnceWith(service.getState());
+  expect(deps.notify).not.toHaveBeenCalled();
   expect(deps.downloadFile).not.toHaveBeenCalled();
 });
 

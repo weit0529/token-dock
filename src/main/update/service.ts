@@ -246,16 +246,20 @@ export class UpdateService {
       controller.signal.throwIfAborted();
       if (result.kind === 'error') {
         this.deps.log(`检查更新 silent error=${result.code}`);
-        if (result.code === 'no-asset') {
-          const changed = this.clearIncompleteRelease();
-          if (this.releaseNotice === 'complete') {
-            this.state.targetVersion = result.version;
+        const missingAsset = result.code === 'no-asset';
+        // 版本不明时保留补齐说明。只有手动检查过的目标版本才能显示附件错误。
+        if (this.releaseNotice === 'complete' && result.version !== null) {
+          this.clearIncompleteRelease();
+          if (result.version === this.state.targetVersion) {
             this.releaseNotice = 'incomplete';
-            this.fail('no-asset');
-          } else if (changed) this.publish();
-          return { kind: 'incomplete' };
+            this.fail(result.code);
+          } else {
+            this.transition('idle', { targetVersion: null, remoteVersion: null });
+          }
+        } else if (missingAsset && this.clearIncompleteRelease()) {
+          this.publish();
         }
-        return { kind: 'failure' };
+        return { kind: missingAsset ? 'incomplete' : 'failure' };
       }
       const { checkedAt, changed } = this.recordCheck(result);
       const { phase, targetVersion } = this.state;
