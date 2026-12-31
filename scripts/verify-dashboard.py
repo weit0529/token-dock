@@ -1099,6 +1099,12 @@ def compare_tots(label, app_items, lo, hi):
     check(label, not bad, bad[:5] or {'条数': len(app_items)})
 
 
+def peak_ok(peak, lo, hi):
+    """峰值日是今天时日志可能还在写，token 落在两个截止点之间就行。"""
+    lo = lo or (hi[0], 0)
+    return bool(peak) and peak['date'] in (lo[0], hi[0]) and within(peak['tokens'], lo[1], hi[1])
+
+
 def check_overview_groups(app, lo, hi):
     legacy = 'byHarness' not in app and 'byChannel' not in app
     if legacy:
@@ -1389,7 +1395,7 @@ def main():
         check(f'概览 · {k}', within(ov_app[k], L[k], H[k]), [ov_app[k], L[k], H[k]])
     check('概览 · 活跃时长（分钟，允许差 1）', min(L['activeMinutes'], H['activeMinutes']) - 1 <= ov_app['activeMinutes'] <= max(L['activeMinutes'], H['activeMinutes']) + 1, [ov_app['activeMinutes'], L['activeMinutes'], H['activeMinutes']])
     peak = ov_app['peakDay']
-    check('概览 · 峰值日', peak and [peak['date'], peak['tokens']] == list(H['peakDay']), [peak, H['peakDay']])
+    check('概览 · 峰值日', peak_ok(peak, L['peakDay'], H['peakDay']), [peak, L['peakDay'], H['peakDay']])
     check('概览 · 最常用模型', ov_app['topModel']['model'] == H['topModel'], [ov_app['topModel'], H['topModel']])
     heat_bad = [h for h in ov_app['heatmap'] if h['date'] not in H['heatmap']
                 or not within(h['tokens'], L['heatmap'][h['date']][0], H['heatmap'][h['date']][0])
@@ -2062,6 +2068,10 @@ def self_test():
         expect(f'{name} 不能漏掉费用占比', bool(share_group_errors(wrong, {}, daily[name], 100, 180e-6)), True)
     skips = []
     old_share = {'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}
+    today, past = [('d2', 5), ('d2', 9)], [('d1', 9), ('d1', 9)]
+    expect('峰值日：今天还在涨时落在两个截止点之间算对，过完的日子要一模一样',
+           [peak_ok({'date': d, 'tokens': n}, *pair) for d, n, pair in (('d2', 7, today), ('d2', 10, today), ('d1', 9, past), ('d1', 8, past), ('d3', 9, past))],
+           [True, False, True, False, False])
     expect('只导出 1 天也核对两种分组和级别',
            outcomes(check_share_and_tiers, old_share, p, usage, costs, usage, costs, skips=skips), [True] * 4)
     expect('概览和百分比都缺客户端时提示跳过', skips, ['跳过：百分比 1d · 按客户端分组（旧版导出没有这些字段）'])
