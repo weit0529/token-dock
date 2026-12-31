@@ -2068,9 +2068,9 @@ def self_test():
         expect(f'{name} 不能漏掉费用占比', bool(share_group_errors(wrong, {}, daily[name], 100, 180e-6)), True)
     skips = []
     old_share = {'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}
-    today, past = [('d2', 5), ('d2', 9)], [('d1', 9), ('d1', 9)]
+    growing, done = [('d2', 5), ('d2', 9)], [('d1', 9), ('d1', 9)]
     expect('峰值日：今天还在涨时落在两个截止点之间算对，过完的日子要一模一样',
-           [peak_ok({'date': d, 'tokens': n}, *pair) for d, n, pair in (('d2', 7, today), ('d2', 10, today), ('d1', 9, past), ('d1', 8, past), ('d3', 9, past))],
+           [peak_ok({'date': d, 'tokens': n}, *pair) for d, n, pair in (('d2', 7, growing), ('d2', 10, growing), ('d1', 9, done), ('d1', 8, done), ('d3', 9, done))],
            [True, False, True, False, False])
     expect('只导出 1 天也核对两种分组和级别',
            outcomes(check_share_and_tiers, old_share, p, usage, costs, usage, costs, skips=skips), [True] * 4)
