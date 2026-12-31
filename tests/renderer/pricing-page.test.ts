@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import type { ModelPriceRow } from '../../src/shared/contracts';
 
 vi.stubGlobal('window', { tokendock: new Proxy({}, { get: () => () => () => undefined }) });
-const { draftText, fieldsOf, sourceText } = await import('../../src/renderer/src/PricingPage');
+const { draftText, fieldsOf, invalidText, sourceText } = await import('../../src/renderer/src/PricingPage');
 
 const row = (over: Partial<ModelPriceRow>): ModelPriceRow => ({
   tool: 'qwen', model: 'qwen4-35b-a3b', tokens: 1, source: 'bundled', matchedKey: null, longContext: null, hasCatalogPrice: false, offPeak: false,
@@ -22,6 +22,12 @@ it('编辑框预填的单价没有浮点误差，空的单价预填成空', () =
   expect(draftText(0)).toBe('0');
   expect(draftText(12.345)).toBe('12.345');
   expect(draftText(null)).toBe('');
+});
+
+it('每一格填错都有对应的提示，1 小时缓存写也有', () => {
+  const texts = fieldsOf(row({ tool: 'claude' })).map((f) => invalidText(f.key));
+  expect(texts).toHaveLength(5);
+  expect(texts[4]).toBe('请输入 0 以上、小于 10000 的有效1 小时缓存写单价');
 });
 
 it('Claude 的模型、或价格表带了 1 小时缓存写价的模型，编辑框里有这一格', () => {

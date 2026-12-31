@@ -20,6 +20,9 @@ const FIELD_1H: (typeof FIELDS)[number] = { key: 'cacheWrite1h', label: '1 小�
 export function fieldsOf(r: ModelPriceRow): typeof FIELDS {
   return r.tool === 'claude' || r.per1M?.cacheWrite1h != null ? [...FIELDS, FIELD_1H] : FIELDS;
 }
+export function invalidText(key: keyof Per1M): string {
+  return `请输入 0 以上、小于 10000 的有效${[...FIELDS, FIELD_1H].find((f) => f.key === key)!.label}单价`;
+}
 /** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉。 */
 export function draftText(v: number | null | undefined): string {
   return v == null ? '' : String(Number(v.toPrecision(12)));
@@ -179,7 +182,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
     );
   }
   const now = Date.now();
-  const badText = bad ? `请输入 0 以上、小于 10000 的有效${FIELDS.find((f) => f.key === bad)!.label}单价` : '';
+  const badText = bad ? invalidText(bad) : '';
 
   return (
     <div className="pricing" ref={rootRef}>
