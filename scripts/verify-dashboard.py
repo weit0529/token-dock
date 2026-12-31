@@ -12,8 +12,10 @@
   steps 里 step_type = 15 的行：metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
   模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。
   用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
-  读入时把 neon 的 control/b/s 和 argon 的 trial 并到基础模型。同会话同一步取最早时间、各项 token 最大值和能配到的名字。
-  未建好表的库和截断的 protobuf 记录跳过。
+  同会话同一步取最早时间、各项 token 最大值，保留首份模型。仅有编号的占位名可用同会话任一库的编号表补齐，按步骤配名不跨库。
+  neon 的 control/b/s 和 argon 的 trial 并到基础模型。跳过截断的 protobuf 记录，非空库缺表时跳过并报告数量。
+- DSH：先读创建较早的文件，按消息 ID 和时间去重，没有 ID 时按会话和序号（缺序号用时间）。
+  重复记录取最早时间、各项 token 最大值、首份模型和首个非空通道。
 - Zed 自带 Agent：Zed 数据目录下 threads/threads.db 只读打开，每个对话一笔（见 zed_events），读 zstd 压缩的行要 Python 3.14+。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 厂商先看去掉提供方的模型名，再看提供方，都不分大小写。都认不出时按客户端归类，Claude Code、Zed、DSH 算其他，Antigravity 算 Gemini。
@@ -24,13 +26,16 @@
   Claude 还会把版本号里的点改成横线重试。官方完整名命中补充表时，只让位给 LiteLLM 中未去后缀的同名裸名（含 Claude 换横线的写法）。
   仍无则用裸名及依次去后缀的名字查别名，按同样顺序查别名指向的模型。最后保留提供方试小写完整原名及依次去后缀的名字。认不出厂商时不补前缀。
 - LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
-- LiteLLM 条目自带数字输入、输出价时不继承 alias_of。每 token 美元单价须在 [0, 1) 内，分段表按第一段上限原数切换到第二段。
+- LiteLLM 条目自带数字输入、输出价时不继承 alias_of。每 token 美元单价须在 [0, 1) 内，基础或选中阶梯的单价越界则丢弃整条。
+  无普通输入价时取 tiered_pricing 第一段为基础价，第一段上限为正整数才用第二段报价。和 *_above_<N>_tokens（原数）、
+  *_above_<N>k_tokens（千倍）一起取最小门槛，输入侧超过门槛的请求整次用阶梯价。
 - 只有配到 DeepSeek 现役模型官方条目（deepseek/ 或不带提供方，不分大小写）才从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
-  缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
+  缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
 - 选填的 share 和 overview.modelTiers：指定 --data-dir 时从该目录的库只读提取用量，否则复用独立读出的日志。百分比按本地日截断，级别按全部历史和生效基础单价算。
-  百分比按模型汇总的用量和费用要与按厂商分组一致，级别表只收概览里有用量的模型。旧导出缺客户端或通道分组时跳过对应项。
+  百分比按模型汇总的用量和费用要与按厂商分组一致，级别表只收概览里有用量的模型。概览的客户端和通道只缺一个，或概览有客户端而百分比缺失，均报错。
+  旧导出概览两组都没有、概览和百分比都没有客户端分组时，分别提示跳过。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
 用法：python -I scripts/verify-dashboard.py [--data 导出文件] [--data-dir TokenDock 数据目录] [--prices LiteLLM 原始 JSON] [--out 结果文件]；--self-test 只跑自测
 - 单价读 TokenDock 这次实际用的那份价格表（数据目录里的价格缓存，或内置表）和库里的手填单价；给了 --prices 时用同批原始表独立查非手填的已用模型，比较缺价、命中条目和单价。
@@ -149,6 +154,16 @@ class Ev:
     @property
     def input_side(self):
         return self.unc + self.w5 + self.w1 + self.rd
+
+    def merge(self, other):
+        """同一笔用量的副本只补时间、各项 token 和通道，模型沿用首份。"""
+        self.ts = min(self.ts, other.ts)
+        self.unc = max(self.unc, other.unc)
+        self.w5 = max(self.w5, other.w5)
+        self.w1 = max(self.w1, other.w1)
+        self.rd = max(self.rd, other.rd)
+        self.out = max(self.out, other.out)
+        self.channel = self.channel or other.channel
 
 
 # ---------- 读日志 ----------
@@ -322,8 +337,9 @@ def last_step_index(gen):
 def antigravity_events(folders, cutoff):
     """folders 包含 Antigravity 应用、ACP 和 CLI 的对话库目录，三者格式相同。
     ACP 的用量行没有模型编号（9.1），名字按步骤序号配：gen_metadata 里 1.20 的 last_step_index 为 L 的那条对应序号 L + 1 的用量行。"""
-    steps = {}
-    # 保留应用、ACP、CLI 的目录顺序。同一步若有不同的真名，保留先读到的那个。
+    steps, session_names, pending = {}, {}, []
+    skipped = 0
+    # 保留应用、ACP、CLI 的目录顺序。同一步以首份记录决定用哪个模型编号或步骤名。
     for path in (p for folder in folders for p in sorted(glob.glob(os.path.join(folder, '*.db')))):
         # 和主程序一样：刚建、还没写进东西的空库跳过
         if not any(os.path.exists(p) and os.path.getsize(p) for p in (path, path + '-wal')):
@@ -333,7 +349,9 @@ def antigravity_events(folders, cutoff):
             con.execute('PRAGMA busy_timeout = 2000')
             tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if not {'gen_metadata', 'steps'} <= tables:
+                skipped += 1
                 continue
+            session = os.path.basename(path)
             names, by_step = {}, {}
             for (data,) in con.execute('SELECT data FROM gen_metadata'):
                 if data is None:
@@ -355,6 +373,8 @@ def antigravity_events(folders, cutoff):
                             by_step[step + 1] = name
                 except (ValueError, UnicodeDecodeError):
                     continue
+            for mid, name in names.items():
+                session_names.setdefault((session, mid), name)
             for (idx, meta) in con.execute('SELECT idx, metadata FROM steps WHERE step_type = 15'):
                 if meta is None:
                     continue
@@ -371,19 +391,23 @@ def antigravity_events(folders, cutoff):
                 mid = u.get(1)
                 model = by_step.get(idx, 'gemini-model-0') if mid is None else names.get(mid, f'gemini-model-{mid}')
                 ev = Ev('antigravity', model, sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0))
-                key = (os.path.basename(path), idx)
+                key = (session, idx)
                 prev = steps.get(key)
                 if prev is None:
                     steps[key] = ev
+                    if mid is not None and mid not in names:
+                        pending.append((ev, (session, mid)))
                 else:
-                    prev.ts = min(prev.ts, ev.ts)
-                    prev.unc = max(prev.unc, ev.unc)
-                    prev.rd = max(prev.rd, ev.rd)
-                    prev.out = max(prev.out, ev.out)
-                    if is_unknown(prev.model) and not is_unknown(ev.model):
-                        prev.model = ev.model
+                    prev.merge(ev)
         finally:
             con.close()
+    # 编号表可能只在没有这一步的副本里。无编号的 gemini-model-0 不参与回填。
+    for ev, key in pending:
+        name = session_names.get(key)
+        if name is not None:
+            ev.model = ANTIGRAVITY_ALIASES.get(name, name)
+    if skipped:
+        print(f'跳过：Antigravity 有 {skipped} 个非空库缺少 gen_metadata 或 steps 表')
     return list(steps.values())
 
 
@@ -533,73 +557,83 @@ def dsh_events(root, cutoff):
         pass
 
     file_re = re.compile(r'^session(?:\.v\d+)?\.jsonl(?:\.zstd?)?$')
-    events, seen = [], set()
+    # 分叉副本可能来自不同的目录。先读创建较早的文件，同一时刻或没有创建时间时按路径。
+    files = []
     for dirpath, _, filenames in os.walk(root):
-        for fname in sorted(filenames):
+        for fname in filenames:
             if not file_re.fullmatch(fname):
                 continue
             path = os.path.join(dirpath, fname)
             try:
-                raw = open(path, 'rb').read()
-                if fname.endswith(('.zstd', '.zst')):
-                    if zstd is None:
-                        continue
-                    text = zstd.decompress(raw).decode('utf-8', 'replace')
-                else:
-                    text = raw.decode('utf-8', 'replace')
-            except Exception:  # noqa: BLE001 解不开的文件跳过
+                created = getattr(os.stat(path), 'st_birthtime', 0)
+            except OSError:
                 continue
-            sid = os.path.basename(dirpath) or fname
-            last_model = None
-            for line in text.splitlines():
-                line = line.strip()
-                if not line:
+            files.append((created, path))
+
+    events = {}
+    for _, path in sorted(files):
+        try:
+            with open(path, 'rb') as f:
+                raw = f.read()
+            if path.endswith(('.zstd', '.zst')):
+                if zstd is None:
                     continue
-                try:
-                    obj = json.loads(line)
-                except Exception:  # noqa: BLE001
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                t = obj.get('type')
-                if t == 'session' and isinstance(obj.get('id'), str) and obj['id'].strip():
-                    sid = obj['id'].strip()
-                    continue
-                data = obj.get('data') if isinstance(obj.get('data'), dict) else None
-                if data is None:
-                    continue
-                if t == 'model/selection':
-                    last_model = valid_name(data.get('model')) or last_model
-                    continue
-                if t != 'assistant/message':
-                    continue
-                u = data.get('usage') if isinstance(data.get('usage'), dict) else None
-                ts = obj.get('time')
-                if u is None or not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts >= cutoff:
-                    continue
-                pick = lambda k: u[k] if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) and u[k] > 0 else 0
-                unc = pick('inputTokens') or pick('uncachedInputTokens')
-                rd = pick('cacheReadTokens')
-                w5 = pick('cacheWrite5mTokens') or pick('cacheWriteTokens')
-                w1 = pick('cacheWrite1hTokens')
-                out = pick('outputTokens')
-                if unc + rd + w5 + w1 + out <= 0:
-                    continue
-                msg = data.get('message') if isinstance(data.get('message'), dict) else {}
-                src = msg.get('source') if isinstance(msg.get('source'), dict) else {}
-                model = valid_name(src.get('model')) or valid_name(data.get('model')) or last_model or 'dsh-unknown'
-                channel = valid_name(src.get('provider')) or valid_name(data.get('provider'))
-                last_model = model
-                seq = obj.get('seq')
-                # 分叉的会话带着原会话历史的副本，消息 id 和时间不变：按消息去重
-                mid = msg.get('id')
-                key = f'dsh:{mid}:{int(ts)}' if isinstance(mid, str) and mid \
-                    else f'dsh:{sid}:{seq if isinstance(seq, int) and not isinstance(seq, bool) else int(ts)}'
-                if key in seen:
-                    continue
-                seen.add(key)
-                events.append(Ev('dsh', model, int(ts), unc, w5, w1, rd, out, channel))
-    return events
+                raw = zstd.decompress(raw)
+            text = raw.decode('utf-8', 'replace')
+        except Exception:  # noqa: BLE001 解不开的文件跳过
+            continue
+        sid = os.path.basename(os.path.dirname(path)) or os.path.basename(path)
+        last_model = None
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get('type')
+            if t == 'session' and isinstance(obj.get('id'), str) and obj['id'].strip():
+                sid = obj['id'].strip()
+                continue
+            data = obj.get('data') if isinstance(obj.get('data'), dict) else None
+            if data is None:
+                continue
+            if t == 'model/selection':
+                last_model = valid_name(data.get('model')) or last_model
+                continue
+            if t != 'assistant/message':
+                continue
+            u = data.get('usage') if isinstance(data.get('usage'), dict) else None
+            ts = obj.get('time')
+            if u is None or not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts >= cutoff:
+                continue
+            pick = lambda k: u[k] if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) and u[k] > 0 else 0
+            unc = pick('inputTokens') or pick('uncachedInputTokens')
+            rd = pick('cacheReadTokens')
+            w5 = pick('cacheWrite5mTokens') or pick('cacheWriteTokens')
+            w1 = pick('cacheWrite1hTokens')
+            out = pick('outputTokens')
+            if unc + rd + w5 + w1 + out <= 0:
+                continue
+            msg = data.get('message') if isinstance(data.get('message'), dict) else {}
+            src = msg.get('source') if isinstance(msg.get('source'), dict) else {}
+            model = valid_name(src.get('model')) or valid_name(data.get('model')) or last_model or 'dsh-unknown'
+            channel = valid_name(src.get('provider')) or valid_name(data.get('provider'))
+            last_model = model
+            seq = obj.get('seq')
+            # 分叉的会话带着原会话历史的副本，消息 id 和时间不变：按消息去重
+            mid = msg.get('id')
+            key = f'dsh:{mid}:{int(ts)}' if isinstance(mid, str) and mid \
+                else f'dsh:{sid}:{seq if isinstance(seq, int) and not isinstance(seq, bool) else int(ts)}'
+            ev = Ev('dsh', model, int(ts), unc, w5, w1, rd, out, channel)
+            if key in events:
+                events[key].merge(ev)
+            else:
+                events[key] = ev
+    return list(events.values())
 
 
 # ---------- 单价 ----------
@@ -644,8 +678,8 @@ class Prices:
 
     @staticmethod
     def from_raw(raw):
-        """LiteLLM 原始价格表：按字段名自己归一（支持 alias_of 别名链；阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。
-        没有普通单价、只有 tiered_pricing 的（千问、豆包）：第一段当基础价，第二段当阶梯价，再往上的也按第二段。"""
+        """LiteLLM 原始价格表：解析别名，把分段表的第二段和显式阶梯统一按 token 数比较。
+        取有数字输入价的最小门槛，同档要有输出价。"""
         def rates(row, suffix='', base=False):
             # 非数字视作缺项，缺输入或输出则整档不存在；缓存单价可以缺。
             def read(name):
@@ -667,7 +701,6 @@ class Prices:
             if e is None:
                 continue
             parts = e.get('tiered_pricing')
-            long = threshold = None
             if not isnum(e.get('input_cost_per_token')) and isinstance(parts, list) and parts:
                 bounds = parts[0].get('range') if isinstance(parts[0], dict) else None
                 if not isinstance(bounds, list) or not bounds or not isnum(bounds[0]) or bounds[0] != 0:
@@ -675,19 +708,17 @@ class Prices:
                 e = {**e, **parts[0]}
                 limit = bounds[1] if len(bounds) > 1 else None
                 if (len(parts) > 1 and isinstance(parts[1], dict) and isnum(limit)
-                        and 0 <= limit < 2**53 and limit == int(limit)):
-                    threshold = int(limit)
-                    long = rates(parts[1])
-            else:
-                tiers = []
-                for field, value in e.items():
-                    match = re.fullmatch(r'input_cost_per_token_above_(\d+)k_tokens', field)
-                    if match and isnum(value) and int(match[1]) * 1000 < 2**53:
-                        tiers.append(match[1])
-                if tiers:
-                    tier = min(tiers, key=int)
-                    threshold = int(tier) * 1000
-                    long = rates(e, f'_above_{tier}k_tokens')
+                        and 0 < limit < 2**53 and limit == int(limit)):
+                    e.update({f'{field}_above_{int(limit)}_tokens': v for field, v in parts[1].items()})
+            tiers = {}
+            for field, value in e.items():
+                match = re.fullmatch(r'input_cost_per_token_above_([0-9]+)(k?)_tokens', field)
+                if match and isnum(value):
+                    tokens = int(match[1]) * (1000 if match[2] else 1)
+                    if tokens < 2**53:
+                        tiers.setdefault(tokens, f'_above_{match[1]}{match[2]}_tokens')
+            threshold = min(tiers, default=None)
+            long = rates(e, tiers[threshold]) if threshold is not None else None
             base = rates(e, base=True)
             # 任一保留下来的单价越界，整个条目都不能用（包括指向坏报价的别名）。
             if base is None or any(v is not None and not 0 <= v < 1 for r in (base, long or {}) for v in r.values()):
@@ -1069,8 +1100,13 @@ def compare_tots(label, app_items, lo, hi):
 
 
 def check_overview_groups(app, lo, hi):
+    legacy = 'byHarness' not in app and 'byChannel' not in app
+    if legacy:
+        print('跳过：概览 · 按客户端和通道分组（旧版导出没有这些字段）')
     for key, label in (('byTool', '厂商'), ('byModel', '模型'), ('byHarness', '客户端'), ('byChannel', '通道')):
         if key in ('byHarness', 'byChannel') and key not in app:
+            if not legacy:
+                check(f'概览 · 按{label}分组', False, f'缺少 {key}')
             continue
         compare_tots(f'概览 · 按{label}（token、费用、没单价的模型）', app[key], lo[key], hi[key])
 
@@ -1197,6 +1233,10 @@ def check_share_and_tiers(data, prices, lo_ev, lo_cs, events, costs):
               '核对': [[s['from'], s['totalTokens'], s['totalCost'], s['unknownTokens']] for s in (lo, hi)]})
         for name in ('byTool', 'byModel', 'byHarness'):
             if name == 'byHarness' and name not in app:
+                if name in overview_app:
+                    check(f'百分比 {rng} · 按客户端分组', False, '缺少 byHarness')
+                else:
+                    print(f'跳过：百分比 {rng} · 按客户端分组（旧版导出没有这些字段）')
                 continue
             bad = share_group_errors(app[name], lo[name], hi[name], tokens, usd)
             if name == 'byModel' and not bad:
@@ -1429,6 +1469,8 @@ def main():
 def self_test():
     import contextlib
     import io
+    from pathlib import Path
+    from unittest.mock import Mock, patch
 
     sys.stdout.reconfigure(encoding='utf-8')
     failures = []
@@ -1440,11 +1482,13 @@ def self_test():
         if got != want:
             failures.append(f'{name}：算出 {got}，应为 {want}')
 
-    def outcomes(fn, *args):
+    def outcomes(fn, *args, skips=None):
         # 故意改错的导出走正式核对入口，不把预期内的失败混进自测输出。
         start = len(results)
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
             fn(*args)
+        if skips is not None:
+            skips.extend(line for line in output.getvalue().splitlines() if line.startswith('跳过：'))
         passed = [r['pass'] for r in results[start:]]
         del results[start:]
         return passed
@@ -1495,7 +1539,25 @@ def self_test():
         shutil.copy(os.path.join(tmp, 'b', 'acp.db'), os.path.join(tmp, 'a', 'acp.db'))  # 同一会话在两个目录
         shutil.copy(os.path.join(tmp, 'b', 'acp.db'), os.path.join(tmp, 'b', 'only-b.db'))  # 只在第二个目录的会话，步骤序号相同
         open(os.path.join(tmp, 'a', 'empty.db'), 'wb').close()  # 刚建的空库
-        evs = antigravity_events([os.path.join(tmp, 'a'), os.path.join(tmp, 'b'), os.path.join(tmp, 'missing')], 10 ** 15)
+        a, b = os.path.join(tmp, 'a'), os.path.join(tmp, 'b')
+        evs = antigravity_events([a, b, os.path.join(tmp, 'missing')], 10 ** 15)
+
+        # 编号 1318 的两个步骤只在 a 的副本和另一会话里。只有 b 的副本有编号表和第 5 步的名字。
+        for path in (os.path.join(a, 'acp.db'), os.path.join(b, 'only-b.db')):
+            con = sqlite3.connect(path)
+            con.executemany('INSERT INTO steps VALUES (?, 15, ?)', [(6, meta), (7, meta)])
+            con.commit()
+            con.close()
+        con = sqlite3.connect(os.path.join(b, 'acp.db'))
+        con.executemany('INSERT INTO gen_metadata (data) VALUES (?)', [(gen,), (acp_gen(b'4', b'gemini-4-argon-trial'),)])
+        con.commit()
+        con.close()
+        for folders, first in (([a, b], 'gemini-model-0'), ([b, a], 'gemini-4-argon')):
+            merged = antigravity_events(folders, 10 ** 15)
+            expect('Antigravity：同会话的编号表跨库补齐每一步，不影响其他会话',
+                   sorted(e.model for e in merged if e.tokens == 5300), ['gemini-3.8-flash-n'] * 2 + ['gemini-model-1318'] * 2)
+            expect('Antigravity：没有编号的步骤沿用首份配名结果',
+                   sorted(e.model for e in merged if e.ts == 1795600005000), [first, 'gemini-model-0'])
     expect('Antigravity ACP：按步骤序号配模型名，两个目录的同一会话只算一次，空库跳过', sorted((e.ts, e.model) for e in evs),
            sorted([(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')] * 2))
 
@@ -1525,11 +1587,19 @@ def self_test():
         con = sqlite3.connect(os.path.join(app, 'header.db'))
         con.execute('PRAGMA user_version = 1')
         con.close()
+        open(os.path.join(app, 'empty.db'), 'wb').close()
+        for table in ('gen_metadata', 'steps'):
+            con = sqlite3.connect(os.path.join(cli, table + '.db'))
+            con.execute(f'CREATE TABLE {table} (idx INTEGER)')
+            con.close()
         for folders in ([app, cli], [cli, app]):
-            ag = antigravity_events(folders, 10 ** 15)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                ag = antigravity_events(folders, 10 ** 15)
             expect('Antigravity：空表头库、坏行跳过，两份副本合并，不依赖读入顺序',
                    [(e.ts, e.model, e.unc, e.rd, e.out) for e in ag if e.tokens >= 1000],
                    [(1795600000000, 'gemini-4-neon', 3000, 1000, 200)])
+        expect('Antigravity：只报非空缺表库的总数，不列文件名', output.getvalue().splitlines(),
+               ['跳过：Antigravity 有 3 个非空库缺少 gen_metadata 或 steps 表'])
     ag_day = local(ag[0].ts).date()
     ag_prices = Prices(Prices.from_raw({'gemini-4-neon': dict(input_cost_per_token=1e-6, output_cost_per_token=2e-6)}))
     ag_costs = [ag_prices.cost(e) for e in ag]
@@ -1599,6 +1669,21 @@ def self_test():
            ('commandcode', 'relay', 'dsh-unknown', 'unknown', 'other'))
     expect('DSH：读出模型和各项 token 并归 DeepSeek，分叉会话的历史副本不重复算', ([(e.ts, e.model, e.unc, e.rd, e.out) for e in devs], tool_id(devs[0])),
            ([(1798284373241, 'deepseek/deepseek-v4.1-flash', 300, 2000, 50)], 'deepseek'))
+
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, 'session.jsonl'), 'w', encoding='utf-8') as f:
+            for mid, ts, model, provider, counts in [
+                ('m2', 1798284373300, 'first', None, dict(inputTokens=40, cacheWrite1hTokens=9, outputTokens=5)),
+                ('m2', 1798284373300, 'second', 'commandcode', dict(inputTokens=10, cacheWrite5mTokens=7, cacheReadTokens=8, outputTokens=500)),
+                (None, 1798284373500, 'first', 'relay', dict(cacheWrite5mTokens=10, cacheReadTokens=12, outputTokens=20)),
+                (None, 1798284373400, 'second', 'other', dict(inputTokens=35, cacheWrite1hTokens=15, outputTokens=10)),
+            ]:
+                data = dict(message=dict(id=mid), model=model, provider=provider, usage=counts)
+                f.write(json.dumps(dict(type='assistant/message', time=ts, seq=12, data=data)) + '\n')
+        duplicates = dsh_events(d, 10 ** 15)
+    expect('DSH：按消息或会话序号合并，取首份模型、首个非空通道、最早时间及各项最大值',
+           [(e.ts, e.model, e.channel, e.unc, e.w5, e.w1, e.rd, e.out) for e in duplicates],
+           [(1798284373300, 'first', 'commandcode', 40, 7, 9, 8, 500), (1798284373400, 'first', 'relay', 35, 10, 15, 12, 20)])
 
     with tempfile.TemporaryDirectory() as d:
         def write(path, text):
@@ -1728,6 +1813,24 @@ def self_test():
     expect('LiteLLM 裸名优先于带官方前缀的补充价',
            (mini.key('minimax/MiniMax-M4'), mini.rates('minimax/MiniMax-M4', False)[0]), ('MiniMax-M4', 2e-6))
     base = {'input_cost_per_token': 1e-6, 'output_cost_per_token': 2e-6}
+    exact_tier = dict(input_cost_per_token_above_32768_tokens=3e-6, output_cost_per_token_above_32768_tokens=6e-6,
+                      cache_read_input_token_cost_above_32768_tokens=1e-7, cache_creation_input_token_cost_above_32768_tokens=4e-6)
+    segments = [part(0, 40000, 1e-6, 2e-6), part(40000, 80000, 5e-6, 9e-6)]
+    mixed_tiers = Prices(Prices.from_raw({
+        'plain': {**base, **exact_tier},
+        'small-raw': dict(exact_tier, tiered_pricing=segments, input_cost_per_token_above_33k_tokens=7e-6, output_cost_per_token_above_33k_tokens=8e-6),
+        'small-k': dict(exact_tier, tiered_pricing=segments, input_cost_per_token_above_32k_tokens=7e-6, output_cost_per_token_above_32k_tokens=8e-6),
+        'small-part': dict(tiered_pricing=segments, input_cost_per_token_above_50k_tokens=7e-6, output_cost_per_token_above_50k_tokens=8e-6),
+        'zero-limit': dict(tiered_pricing=[part(0, 0, 1e-6, 2e-6), segments[1]]),
+        'negative-limit': dict(tiered_pricing=[part(0, -1, 1e-6, 2e-6), segments[1]]),
+    }))
+    expect('不带 k 的门槛保留 token 原数，并读取同档缓存价',
+           (mixed_tiers.tier('plain'), mixed_tiers.rates('plain', True)), (32768, (3e-6, 6e-6, 1e-7, 4e-6, 4e-6)))
+    expect('显式原数、千倍和分段表按最小门槛取同一档的单价',
+           [(mixed_tiers.tier(k), mixed_tiers.rates(k, True)[:2]) for k in ('small-raw', 'small-k', 'small-part')],
+           [(32768, (3e-6, 6e-6)), (32000, (7e-6, 8e-6)), (40000, (5e-6, 9e-6))])
+    expect('分段首段上限非正时保留基础价，不设阶梯',
+           [(mixed_tiers.tier(k), mixed_tiers.rates(k, True)[:2]) for k in ('zero-limit', 'negative-limit')], [(None, (1e-6, 2e-6))] * 2)
     direct = Prices(Prices.from_raw({
         'target': raw['gpt-x'], 'own': dict(base, alias_of='target'), 'via': {'alias_of': 'own'},
         'dangling': dict(base, alias_of='absent'), 'broken': dict(base, input_cost_per_token=-1, alias_of='target'),
@@ -1743,6 +1846,9 @@ def self_test():
         'long-in': dict(raw['gpt-x'], input_cost_per_token_above_272k_tokens=-1),
         'long-out': dict(raw['gpt-x'], output_cost_per_token_above_272k_tokens=1),
         'long-read': dict(raw['gpt-x'], cache_read_input_token_cost_above_272k_tokens=1),
+        'plain-in': {**base, **exact_tier, 'input_cost_per_token_above_32768_tokens': -1},
+        'plain-out': {**base, **exact_tier, 'output_cost_per_token_above_32768_tokens': 1},
+        'plain-cache': {**base, **exact_tier, 'cache_creation_input_token_cost_above_32768_tokens': 1.5},
         'parts': {'tiered_pricing': [part(0, 12345, 0, 0), dict(part(12345, 23456, 0, 0), cache_creation_input_token_cost=-1)]},
     }
     expect('原始表剔除基础价、缓存价或阶梯价越界的条目和别名，必填价必须是数字', Prices.from_raw(invalid), {})
@@ -1917,12 +2023,16 @@ def self_test():
               'byModel': [breakdown('gpt-x', 50, 100e-6), breakdown('unknown', 10, None, 10), breakdown('gpt-z', 40, None, missing=['gpt-z'])]}
     harness = [breakdown('zed', 20, 40e-6), breakdown('dsh', 40, 60e-6, 10), breakdown('claude', 40, None, missing=['gpt-z'])]
     channels = [breakdown('bridge', 50, 100e-6), breakdown('direct:dsh', 10, None, 10), breakdown('direct:claude', 40, None, missing=['gpt-z'])]
+    skips = []
     for title, report, expected in [
         ('旧导出缺客户端和通道', legacy, [True, True]),
+        ('只缺客户端要报错', dict(legacy, byChannel=channels), [True, True, False, True]),
+        ('只缺通道要报错', dict(legacy, byHarness=harness), [True, True, True, False]),
         ('按客户端和通道分别合计', dict(legacy, byHarness=harness, byChannel=channels), [True] * 4),
         ('互换客户端和通道要报错', dict(legacy, byHarness=channels, byChannel=harness), [True, True, False, False]),
     ]:
-        expect('概览：' + title, outcomes(check_overview_groups, report, routed_ov, routed_ov), expected)
+        expect('概览：' + title, outcomes(check_overview_groups, report, routed_ov, routed_ov, skips=skips), expected)
+    expect('概览：仅两组都缺时提示一次跳过', skips, ['跳过：概览 · 按客户端和通道分组（旧版导出没有这些字段）'])
     routed_tr = trend(routed, routed_costs, 'harness', '7d', today, today)
     bucket = routed_tr['buckets'][today.isoformat()]
     expect('客户端趋势图例、桶内用量和费用同按客户端分组',
@@ -1950,8 +2060,11 @@ def self_test():
         expect(f'{name} 错占比与错误合计都要报出', len(share_group_errors(wrong, daily[name], daily[name], 100, 180e-6)), 2)
         wrong = [dict(row, costSharePercent=None) for row in rows]
         expect(f'{name} 不能漏掉费用占比', bool(share_group_errors(wrong, {}, daily[name], 100, 180e-6)), True)
-    check_share_and_tiers({'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}, p, usage, costs, usage, costs)
-    expect('只导出 1 天也核对两种分组和级别', [r['pass'] for r in results], [True] * 4)
+    skips = []
+    old_share = {'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}
+    expect('只导出 1 天也核对两种分组和级别',
+           outcomes(check_share_and_tiers, old_share, p, usage, costs, usage, costs, skips=skips), [True] * 4)
+    expect('概览和百分比都缺客户端时提示跳过', skips, ['跳过：百分比 1d · 按客户端分组（旧版导出没有这些字段）'])
 
     def items(amounts):
         return [dict(row, id=k) for k, row in share_rows(amounts).items()]
@@ -1961,6 +2074,9 @@ def self_test():
                         before, [prices.cost(e) for e in before], after, [prices.cost(e) for e in after])
 
     clients = items({'claude': (20, 80e-6), 'codex': (70, 80e-6), 'zed': (10, 20e-6)})
+    expect('概览有客户端分组而百分比缺少时要报错',
+           outcomes(check_share_and_tiers, dict(old_share, overview=dict(report, byHarness=clients)), p, usage, costs, usage, costs),
+           [True, True, True, False])
     expect('百分比核对客户端用量、费用和两种占比', share_checks(dict(one, byHarness=clients), usage, usage), [True] * 4)
     expect('百分比误用厂商替换客户端要报错', share_checks(dict(one, byHarness=one['byTool']), usage, usage), [True] * 3 + [False])
     bad_vendor = [dict(one['byModel'][0], tool='other'), *one['byModel'][1:]]
@@ -1998,10 +2114,60 @@ def self_test():
         data = {'overview': dict(report, byModel=rows, modelTiers=table)}
         expect('级别表键集合：' + label, outcomes(check_share_and_tiers, data, p, before, before_costs, usage, costs), [ok])
 
+    # 一次完整核对：三个手算模型共 100 token，所有日志、导出和价格文件都在临时目录里。
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        samples = [('claude-opus-5-5', 'claude', 60), ('gpt-6.2-sol', 'codex', 30), ('gemini-3.8-flash-n', 'gemini', 10)]
+        log = root / '.dsh' / 'sessions' / 'session.jsonl'
+        log.parent.mkdir(parents=True)
+        with log.open('w', encoding='utf-8') as f:
+            for seq, (model, _, tokens) in enumerate(samples, 1):
+                data = dict(model=model, usage=dict(inputTokens=tokens))
+                f.write(json.dumps(dict(type='assistant/message', time=midnight, seq=seq, data=data)) + '\n')
+
+        def write_json(path, value):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value), encoding='utf-8')
+            return str(path)
+
+        (root / 'scripts').mkdir()
+        write_json(root / 'src' / 'core' / 'pricing' / 'extra-prices.json', {'models': {}})
+        write_json(root / 'cache.json', {'models': {m: dict(input=1e-6, output=2e-6) for m, _, _ in samples}})
+        raw_file = write_json(root / 'raw.json', {m: base for m, _, _ in samples})
+        rows = [dict(tool=tool, model=m, tokens=n, source='litellm', matchedKey=m, per1M=dict(input=1, output=2),
+                     longContext=None) for m, tool, n in samples]
+        heat = [dict(date=(today - dt.timedelta(days=i)).isoformat(), tokens=100 if i == 0 else 0, costUsd=100e-6 if i == 0 else 0)
+                for i in range(364 + today.weekday(), -1, -1)]
+        export = dict(generatedAt=stamp, totalTokens=100, totalCost=dict(usd=100e-6, unpricedModels=[], unknownTokens=0),
+                      messages=3, activeDays=1, currentStreakDays=1, activeMinutes=0, heatmap=heat,
+                      peakDay=dict(date=today.isoformat(), tokens=100), topModel=dict(model=samples[0][0]),
+                      byTool=[breakdown(tool, n, n * 1e-6) for _, tool, n in samples],
+                      byModel=[breakdown(m, n, n * 1e-6) for m, _, n in samples],
+                      byHarness=[breakdown('dsh', 100, 100e-6)], byChannel=[breakdown('direct:dsh', 100, 100e-6)])
+        data_file = write_json(root / 'dashboard.json', dict(exportedAt=cutoff, overview=export, trends={},
+                               pricing=dict(source='litellm', rows=rows), priceSnapshot=dict(cacheFile='cache.json')))
+        out_file = root / 'result.json'
+        argv = [__file__, '--data', data_file, '--prices', raw_file, '--out', str(out_file)]
+        # 两个检查都执行原函数，另记调用次数，防止少做检查却仍然全通过。
+        raw_check, groups_check = Mock(wraps=raw_price_errors), Mock(wraps=check_overview_groups)
+        status = None
+        with (patch.dict(os.environ, clear=True), patch.object(sys, 'argv', argv),
+              patch.dict(globals(), HOME=tmp, HERE=str(root / 'scripts'), results=[],
+                         raw_price_errors=raw_check, check_overview_groups=groups_check),
+              contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO()))):
+            try:
+                main()
+            except SystemExit as exc:
+                status = exc.code
+        result = json.loads(out_file.read_text(encoding='utf-8'))
+        expect('main() 核对合成导出，须执行 --prices 独立查价和概览分组核对',
+               (status, result['events'], result['pass'] == result['total'], raw_check.call_count, groups_check.call_count),
+               (0, 3, True, 1, 1))
+
     if failures:
         print(f'自测通过 {count - len(failures)}，失败 {len(failures)}：\n' + '\n'.join(failures))
         sys.exit(1)
-    print(f'自测通过 {count}，失败 0：日志解析和归并、未知模型、原始表和缓存查价、阶梯和低谷价、概览、趋势、百分比交叉核对、客户端和通道、模型级别、旧导出兼容')
+    print(f'自测通过 {count}，失败 0：日志解析和归并、未知模型、原始表和缓存查价、阶梯和低谷价、概览、趋势、百分比交叉核对、客户端和通道、模型级别、旧导出兼容、完整核对流程')
 
 
 if __name__ == '__main__':
