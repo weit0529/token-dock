@@ -209,13 +209,13 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
-    "moonshot/kimi-k2.7-code-highspeed": {
-      "input": 0.0000019,
-      "output": 0.000008,
-      "cacheRead": 3.8e-7,
-      "cacheWrite": null,
+    "moonshot/kimi-k3.2-flash": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 3e-7,
       "cacheWrite1h": null,
-      "maxInputTokens": 262144,
+      "maxInputTokens": 1048576,
       "longContext": null
     },
     "volcengine/doubao-seed-2-0-lite-260428": {
