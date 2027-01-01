@@ -29,23 +29,24 @@
   仍无则用裸名及依次去后缀的名字查别名，按同样顺序查别名指向的模型。最后保留提供方试小写完整原名及依次去后缀的名字。认不出厂商时不补前缀。
 - LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
 - LiteLLM 条目自带数字输入、输出价时不继承 alias_of。每 token 美元单价须在 [0, 1) 内，基础或选中阶梯的单价越界则丢弃整条。
-  无普通输入价时取 tiered_pricing 第一段为基础价，第一段上限为正整数才用第二段报价。和 *_above_<N>_tokens（原数）、
+  只在缺普通输入价时取 tiered_pricing 第一段为基础价。只要第一段从 0 到正整数，第二段就参与报价合并。和 *_above_<N>_tokens（原数）、
   *_above_<N>k_tokens（千倍）一起取最小门槛，同档按第二段、原数、千倍的顺序逐项补齐，输入侧超过门槛的请求整次用阶梯价。
 - 只有配到 DeepSeek 现役模型官方条目（deepseek/ 或不带提供方，不分大小写）才从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
-- 概览四组和趋势图例必须列出早截止点有用量的项，只能列到晚截止点有用量的项。占比分母取概览总量或趋势各桶总量之和。
+- 概览四组和趋势图例必须列出早截止点有正用量的项，只能列到晚截止点出现过的项。日志中的零用量行费用、占比均为 0。
   概览每组核对同一份总用量、已定价费用和未知用量。趋势按桶核对图例合计，未知用量对照同范围、各桶总量相同的模型趋势，
   全部历史也可对照同总量的概览。没有对应总数时按各项的可行范围核对。
-  零用量费用为 0，有用量但全缺价为 null。概览、百分比、趋势的厂商行如有 tool，必须与 id 相同。
-  概览模型行如有 tool，在该行总量和日志里各厂商的用量上下限内，该厂商须能排第一，并列取 ID 较小者。
+  零用量费用为 0，有用量但全缺价为 null。按模型独立查价，免费也算有价，按同一份导出的模型用量约束各组的缺价用量。
+  概览、百分比、趋势的厂商行如有 tool，必须与 id 相同。
+  概览和百分比的正用量模型行如有 tool，在模型合计、厂商合计和该范围的日志用量上下限内，该厂商须能排第一，并列取 ID 较小者。
 - 峰值日按全部历史取用量最高的第一天，按该日上下界核对；热力图覆盖的日期还须与导出当天的格子一致。零用量无峰值。
 - 选填的 share 和 overview.modelTiers：指定 --data-dir 时从该目录的库只读提取用量，否则复用独立读出的日志。百分比按本地日截断，级别按全部历史和生效基础单价算。
   百分比按模型汇总的用量和费用须能分给各厂商，对每个厂商组合核对可分到的上下限。级别表按同一份概览中的正用量模型重排。
   概览和百分比的未知用量须等于各自模型分组中 unknown 行的 token，没有该行为 0。
   概览的客户端和通道只缺一个，或概览有客户端而百分比缺失，均报错。
-  旧导出概览两组都没有、概览和百分比都没有客户端分组时，分别提示跳过。
+  旧导出没有模型列表时，级别表匹配任一截止点即可。缺模型列表、概览两组都没有、概览和百分比都没有客户端分组时，分别提示跳过。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
 用法：python -I scripts/verify-dashboard.py [--data 导出文件] [--data-dir TokenDock 数据目录] [--prices LiteLLM 原始 JSON] [--out 结果文件]；--self-test 只跑自测
 - 单价读 TokenDock 这次实际用的那份价格表（数据目录里的价格缓存，或内置表）和库里的手填单价；给了 --prices 时用同批原始表独立查非手填的已用模型，比较缺价、命中条目和单价。
@@ -776,11 +777,11 @@ class Prices:
                 continue
             parts = e.get('tiered_pricing')
             second = None
-            if not isnum(e.get('input_cost_per_token')) and isinstance(parts, list) and parts:
-                bounds = parts[0].get('range') if isinstance(parts[0], dict) else None
-                if not isinstance(bounds, list) or not bounds or not isnum(bounds[0]) or bounds[0] != 0:
-                    continue
-                e = {**e, **parts[0]}
+            first = parts[0] if isinstance(parts, list) and parts else None
+            bounds = first.get('range') if isinstance(first, dict) else None
+            if isinstance(bounds, list) and bounds and isnum(bounds[0]) and bounds[0] == 0:
+                if not isnum(e.get('input_cost_per_token')):
+                    e = {**e, **first}
                 limit = bounds[1] if len(bounds) > 1 else None
                 if (len(parts) > 1 and isinstance(parts[1], dict) and isnum(limit)
                         and 0 < limit < 2**53 and limit == int(limit)):
@@ -970,23 +971,30 @@ def range_start(rng, today, first_day):
 
 
 class Tot:
-    __slots__ = ('tokens', 'usd', 'unpriced', 'events', 'unknown')
+    __slots__ = ('tokens', 'usd', 'unpriced', 'events', 'unknown', 'has_zero', 'models')
 
     def __init__(self):
         self.tokens, self.usd, self.unpriced, self.events = 0, None, set(), 0
         self.unknown = 0
+        self.has_zero = False
+        self.models = Counter()
 
     def add(self, ev, c):
-        self.tokens += ev.tokens
+        n = ev.tokens
+        self.tokens += n
         self.events += 1
-        if ev.tokens == 0:
+        if n == 0:
+            self.has_zero = True
             return
+        model = ev.model
         if c is None:
             self.unpriced.add(ev.model)
             if is_unknown(ev.model):
-                self.unknown += ev.tokens
+                self.unknown += n
+                model = 'unknown'
         else:
             self.usd = (self.usd or 0.0) + c
+        self.models[model] += n
 
     @property
     def cost(self):
@@ -994,13 +1002,13 @@ class Tot:
 
 
 def group(events, costs, keyfn):
-    out = {}
+    out = defaultdict(Tot)
     for ev, c in zip(events, costs):
         k = keyfn(ev)
         if k is None:
             continue
-        out.setdefault(k, Tot()).add(ev, c)
-    return out
+        out[k].add(ev, c)
+    return dict(out)
 
 
 def overview(events, costs, today, model_key=model_id, included=True):
@@ -1016,14 +1024,16 @@ def overview(events, costs, today, model_key=model_id, included=True):
     models = group(events, costs, model_key)
     top = max(models.items(), key=lambda kv: kv[1].tokens)[0] if models else None
     heat_start = monday(today) - dt.timedelta(weeks=52)
-    heat = [(heat_start + dt.timedelta(days=i)) for i in range((today - heat_start).days + 1)]
+    heat = [heat_start + dt.timedelta(days=i) for i in range((today - heat_start).days + 1)]
+    heat_usage = {d.isoformat(): days.get(d, Tot()) for d in heat}
     return {
         'totalTokens': total.tokens, 'totalCost': total.cost, 'unknownTokens': total.unknown,
         'unpriced': sorted(total.unpriced), 'messages': total.events,
         'activeDays': len(active), 'peakDay': (peak.isoformat(), days[peak].tokens) if peak else None, 'currentStreakDays': streak,
         'dayTokens': {d.isoformat(): days[d].tokens for d in active},
         'activeMinutes': active_ms // 60_000, 'topModel': top,
-        'heatmap': {d.isoformat(): (days.get(d, Tot()).tokens, days.get(d, Tot()).cost) for d in heat},
+        'heatmap': {date: (t.tokens, t.cost) for date, t in heat_usage.items()},
+        'usage': {'total': total, 'heatmap': heat_usage},
         'byTool': group(events, costs, tool_id), 'byModel': models,
         'modelVendorTokens': model_vendor_tokens(events, today, included, model_key),
         'byHarness': group(events, costs, lambda e: e.tool),
@@ -1036,7 +1046,8 @@ def trend(events, costs, group_by, rng, today, first_day, model_key=model_id):
     # 范围 = 最近 7 / 30 / 90 / 365 个本地日（含今天）或从第一条记录那天起；按周分桶时第一周只算落在范围里的天（派活单 06 第 5 条）
     start = range_start(rng, today, first_day)
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
-    series, buckets, per_series = {}, {}, {}
+    series, buckets = defaultdict(Tot), defaultdict(Tot)
+    per_series = defaultdict(lambda: defaultdict(Tot))
     for e, cost in zip(events, costs):
         day = local(e.ts).date()
         if not start <= day <= today:
@@ -1047,16 +1058,17 @@ def trend(events, costs, group_by, rng, today, first_day, model_key=model_id):
             sid = e.tool
         else:
             sid = model_key(e)
-        series.setdefault(sid, Tot()).add(e, cost)
+        series[sid].add(e, cost)
         b = bucket_of(day)
-        buckets.setdefault(b, Tot()).add(e, cost)
-        per_series.setdefault(b, {}).setdefault(sid, Tot()).add(e, cost)
+        buckets[b].add(e, cost)
+        per_series[b][sid].add(e, cost)
 
-    out = {'granularity': 'week' if weekly else 'day', 'series': series, 'buckets': {}}
+    out = {'granularity': 'week' if weekly else 'day', 'series': dict(series), 'buckets': {}, 'usage': {}}
     b = bucket_of(start)
     while b <= today:
         t = buckets.get(b, Tot())
         used = {sid: total for sid, total in per_series.get(b, {}).items() if total.tokens > 0}
+        out['usage'][b.isoformat()] = (t, used)
         out['buckets'][b.isoformat()] = {
             'totalTokens': t.tokens, 'costUsd': t.cost,
             'bySeries': {sid: total.tokens for sid, total in used.items()},
@@ -1083,7 +1095,7 @@ def share(events, costs, rng, today, included):
             first_day = local(first).date()
     start = range_start(rng, today, first_day)
     total = Tot()
-    groups = {name: defaultdict(Tot) for name in ('byTool', 'byModel', 'byHarness')}
+    groups = {name: defaultdict(Tot) for name in ('byTool', 'byModel', 'byHarness', 'byChannel')}
     vendors = defaultdict(lambda: defaultdict(Tot))
     for e, cost in zip(events, costs):
         if not e.tokens or (not included and e.tool == 'antigravity') or not start <= local(e.ts).date() <= today:
@@ -1093,8 +1105,10 @@ def share(events, costs, rng, today, included):
         groups['byTool'][vendor].add(e, cost)
         groups['byModel'][model].add(e, cost)
         groups['byHarness'][e.tool].add(e, cost)
+        groups['byChannel'][e.channel or 'direct:' + e.tool].add(e, cost)
         vendors[model][vendor].add(e, cost)
     out = {'from': start.isoformat(), 'totalTokens': total.tokens, 'totalCost': total.cost, 'unknownTokens': total.unknown}
+    out['usage'] = {'total': total, **groups}
     out['modelVendors'] = {model: {vendor: (t.tokens, t.cost) for vendor, t in split.items()} for model, split in vendors.items()}
     for name, rows in groups.items():
         out[name] = share_rows({key: (row.tokens, row.cost) for key, row in rows.items()})
@@ -1162,6 +1176,8 @@ def within(app, lo, hi):
     vals = [v for v in (lo, hi) if v is not None]
     if app is None or not vals:
         return app is None and (lo is None or hi is None)
+    if not isnum(app) or not all(isnum(v) for v in vals):
+        return False
     a, b = min(vals), max(vals)
     tol = 1e-9 * max(1.0, abs(b)) if any(isinstance(v, float) for v in (app, a, b)) else 0
     return a - tol <= app <= b + tol
@@ -1175,6 +1191,10 @@ def series_cost_within(app, lo, hi):
 
 
 def cost_within(tokens, usd, t0, c0, t1, c1):
+    if not tokens:
+        return isnum(usd) and usd == 0
+    if usd is not None and (not isnum(usd) or (c1 == 0 and usd != 0)):
+        return False
     # 用量达到截止点时，费用也应匹配该点。空桶的 0 不代表已经出现有单价的用量。
     if tokens == t1:
         return within(usd, c1, c1)
@@ -1183,13 +1203,44 @@ def cost_within(tokens, usd, t0, c0, t1, c1):
     return series_cost_within(usd, c0 if t0 else None, c1)
 
 
+def model_growth(rows, earlier):
+    """同一份导出中，各模型比早截止点新增了多少用量。旧导出没有模型列表时只用日志上下限。"""
+    if rows is None:
+        return None
+    growth = Counter()
+    amounts = rows.items() if isinstance(rows, dict) else ((r['id'], r['tokens']) for r in rows)
+    for model, n in amounts:
+        growth['unknown' if is_unknown(model) else model] += n
+    for total in earlier:
+        growth.subtract(total.models)
+    return growth
+
+
+def usage_cost_within(tokens, usd, lo, hi, growth):
+    if not cost_within(tokens, usd, lo.tokens, lo.cost, hi.tokens, hi.cost):
+        return False
+    if tokens in (lo.tokens, hi.tokens):
+        return True
+    # Prices.cost 已经逐笔按模型独立查价，免费也有价。每组能分到的新增缺价用量
+    # 不超过同一份导出中这些模型的新增总量，不能重复使用其他组在早截止点已有的用量。
+    missing = priced = 0
+    for model, n in hi.models.items():
+        if growth is not None:
+            n = min(n, lo.models[model] + growth[model])
+        if model == 'unknown' or model in hi.unpriced:
+            missing += n
+        else:
+            priced += n
+    return tokens <= missing if usd is None else priced > 0
+
+
 def sum_costs(amounts):
     """只加有单价的部分。没有用量、全部缺价、免费三种情况分别返回 0、None、0。"""
     used, usd = False, None
     for tokens, cost in amounts:
         if tokens:
             used = True
-            if cost is not None:
+            if isnum(cost):
                 usd = (usd or 0.0) + cost
     return usd if used else 0
 
@@ -1228,6 +1279,36 @@ def can_be_most_used(tool, tokens, lo, hi):
     return tokens <= capacity
 
 
+def model_vendor_errors(app, lo, hi):
+    """先按模型合计约束每家份额，再从厂商合计中扣除其他模型可占的份额。"""
+    totals = {row['id']: row['tokens'] for row in app['byTool']}
+    minimum, maximum = Counter(), Counter()
+    bounds = []
+    for row in app['byModel']:
+        if not row['tokens']:
+            continue
+        before, after = lo.get(row['id'], {}), hi.get(row['id'], {})
+        t0, t1 = sum(before.values()), sum(after.values())
+        shares = {}
+        for vendor, upper in after.items():
+            low, high = part_bounds(row['tokens'], t0, t1, before.get(vendor, 0), upper)
+            minimum[vendor] += low
+            maximum[vendor] += high
+            shares[vendor] = (low, high)
+        if 'tool' in row:
+            bounds.append((row, shares))
+
+    bad = []
+    for row, shares in bounds:
+        lower, upper = {}, {}
+        for vendor, (low, high) in shares.items():
+            lower[vendor], upper[vendor] = part_bounds(totals.get(vendor, 0), minimum[vendor], maximum[vendor], low, high)
+        if (any(lower[v] > upper[v] for v in shares)
+                or not can_be_most_used(row['tool'], row['tokens'], lower, upper)):
+            bad.append({'id': row['id'], 'tool': row['tool'], 'tokens': row['tokens'], '各厂商用量': [lower, upper]})
+    return bad
+
+
 def unknown_model_errors(app):
     if 'unknownTokens' not in app['totalCost'] or 'byModel' not in app:
         return []
@@ -1236,11 +1317,11 @@ def unknown_model_errors(app):
     return [] if tokens == total else [{'未知模型用量': tokens, '导出总计': total}]
 
 
-def breakdown_errors(app_items, lo, hi, tokens, cost, by_tool):
+def breakdown_errors(app_items, lo, hi, tokens, cost, by_tool, growth=None):
     bad = vendor_tool_errors(app_items) if by_tool else []
     ids = {i['id'] for i in app_items}
     required = {k for k, t in lo.items() if t.tokens > 0}
-    allowed = {k for k, t in hi.items() if t.tokens > 0}
+    allowed = hi.keys()
     if not required <= ids <= allowed or len(ids) != len(app_items):
         bad.append({'多出': sorted(ids - allowed), '缺少': sorted(required - ids), '重复': len(app_items) - len(ids)})
     total = sum(i['tokens'] for i in app_items)
@@ -1258,8 +1339,9 @@ def breakdown_errors(app_items, lo, hi, tokens, cost, by_tool):
     for item in app_items:
         L, H = lo.get(item['id'], Tot()), hi.get(item['id'], Tot())
         missing = (unpriced_for_export(L.unpriced, item), unpriced_for_export(H.unpriced, item))
-        if (item['tokens'] <= 0 or not within(item['tokens'], L.tokens, H.tokens)
-                or not cost_within(item['tokens'], item['costUsd'], L.tokens, L.cost, H.tokens, H.cost)
+        if (not within(item['tokens'], L.tokens, H.tokens)
+                or (item['tokens'] == 0 and (not H.has_zero or item.get('sharePercent') != 0))
+                or not usage_cost_within(item['tokens'], item['costUsd'], L, H, growth)
                 or not missing[0] <= set(item['unpricedModels']) <= missing[1]):
             bad.append({'id': item['id'], 'TokenDock': [item['tokens'], item['costUsd'], item['unpricedModels']], '核对': [[L.tokens, L.cost], [H.tokens, H.cost], sorted(missing[1])]})
         lower, upper = part_bounds(item['tokens'], L.tokens, H.tokens, L.unknown, H.unknown)
@@ -1287,37 +1369,44 @@ def peak_ok(peak, lo, hi, heatmap=()):
 
 def check_overview_groups(app, lo, hi):
     legacy = 'byHarness' not in app and 'byChannel' not in app
+    growth = model_growth(app.get('byModel'), lo['byModel'].values())
     if legacy:
         print('跳过：概览 · 按客户端和通道分组（旧版导出没有这些字段）')
     for key, label in (('byTool', '厂商'), ('byModel', '模型'), ('byHarness', '客户端'), ('byChannel', '通道')):
+        if key == 'byModel' and key not in app:
+            print('跳过：概览 · 按模型分组（旧版导出没有 byModel）')
+            continue
         if key in ('byHarness', 'byChannel') and key not in app:
             if not legacy:
                 check(f'概览 · 按{label}分组', False, f'缺少 {key}')
             continue
-        bad = breakdown_errors(app[key], lo[key], hi[key], app['totalTokens'], app['totalCost'], key == 'byTool')
+        bad = breakdown_errors(app[key], lo[key], hi[key], app['totalTokens'], app['totalCost'], key == 'byTool', growth)
         if key == 'byModel':
             bad.extend(unknown_model_errors(app))
-            for row in app[key]:
-                if 'tool' not in row:
-                    continue
-                before, after = (s['modelVendorTokens'].get(row['id'], {}) for s in (lo, hi))
-                if not can_be_most_used(row['tool'], row['tokens'], before, after):
-                    bad.append({'id': row['id'], 'tool': row['tool'], 'tokens': row['tokens'], '各厂商用量': [before, after]})
+            bad.extend(model_vendor_errors(app, lo['modelVendorTokens'], hi['modelVendorTokens']))
         check(f'概览 · 按{label}（token、费用、未知用量、没单价的模型）', not bad, bad[:5] or {'条数': len(app[key])})
 
 
-def trend_unknown_total(app, tokens, data):
-    """趋势桶没有单列未知用量。只在筛选条件和用量相同的快照之间交叉核对。"""
+def matching_model_trend(app, data):
+    """只在筛选条件和各桶用量相同的快照之间交叉核对。"""
     def scope(chart):
         query = chart['query']
         return (query.get('range'), query.get('from'), query.get('to'), chart.get('gemini', {}).get('included'),
                 [(r['start'], r['totalTokens']) for r in chart['bars']])
 
     if app['query']['groupBy'] == 'model':
-        return sum(r['bySeries'].get('unknown', 0) for r in app['bars'])
+        return app
     for chart in data.get('trends', {}).values():
         if chart['query']['groupBy'] == 'model' and scope(chart) == scope(app):
-            return sum(r['bySeries'].get('unknown', 0) for r in chart['bars'])
+            return chart
+    return None
+
+
+def trend_unknown_total(app, tokens, data):
+    """趋势桶没有单列未知用量，优先用同范围按模型分桶的结果。"""
+    chart = matching_model_trend(app, data)
+    if chart is not None:
+        return sum(r['bySeries'].get('unknown', 0) for r in chart['bars'])
     ov = data.get('overview', {})
     if (app['query'].get('range') == 'all' and tokens == ov.get('totalTokens')
             and app.get('gemini', {}).get('included') == ov.get('gemini', {}).get('included')):
@@ -1334,7 +1423,9 @@ def check_trend_legend(key, app, lo, hi, data=None):
         unknown = trend_unknown_total(app, tokens, data or {})
         if unknown is not None:
             cost['unknownTokens'] = unknown
-    bad = breakdown_errors(series, lo, hi, tokens, cost, group_by == 'tool')
+    chart = matching_model_trend(app, data or {})
+    growth = model_growth(chart.get('series'), lo.values()) if chart else None
+    bad = breakdown_errors(series, lo, hi, tokens, cost, group_by == 'tool', growth)
     amounts = defaultdict(list)
     for row in rows:
         for sid, n in row['bySeries'].items():
@@ -1349,7 +1440,7 @@ def check_trend_legend(key, app, lo, hi, data=None):
     check(f'趋势 {key} · 图例（每组 token、费用、未知用量）', not bad, bad[:5] or {'条数': len(series)})
 
 
-def share_group_errors(rows, lo, hi, tokens, usd):
+def share_group_errors(rows, lo, hi, tokens, usd, usage=None, growth=None):
     amounts = {r['id']: (r['tokens'], r['costUsd']) for r in rows}
     if len(amounts) != len(rows) or not lo.keys() <= amounts.keys() <= hi.keys():
         return [{'缺少': sorted(lo.keys() - amounts.keys()), '多出': sorted(amounts.keys() - hi.keys()),
@@ -1357,7 +1448,10 @@ def share_group_errors(rows, lo, hi, tokens, usd):
     bad = []
     for key, (t, c) in amounts.items():
         lower, upper = lo.get(key, {}), hi[key]
-        cost_ok = cost_within(t, c, lower.get('tokens', 0), lower.get('costUsd'), upper['tokens'], upper['costUsd'])
+        if usage is None:
+            cost_ok = cost_within(t, c, lower.get('tokens', 0), lower.get('costUsd'), upper['tokens'], upper['costUsd'])
+        else:
+            cost_ok = usage_cost_within(t, c, usage[0].get(key, Tot()), usage[1][key], growth)
         if t <= 0 or not within(t, lower.get('tokens', 0), upper['tokens']) or not cost_ok:
             bad.append({'id': key, 'TokenDock': [t, c], '核对': [lower, upper]})
     cost_sum = sum_costs(amounts.values())
@@ -1393,12 +1487,13 @@ def share_vendor_errors(app, lo, hi):
             usd += c or 0
         return tokens, usd
 
-    bad = []
+    def vendor_tokens(snapshot):
+        return {model: {v: t for v, (t, _) in split.items()} for model, split in snapshot['modelVendors'].items()}
+
+    bad = model_vendor_errors(app, vendor_tokens(lo), vendor_tokens(hi))
     shared = set()
     for row in app['byModel']:
         split = hi['modelVendors'][row['id']]
-        if 'tool' in row and row['tool'] not in split:
-            bad.append({'模型': row['id'], '厂商': row['tool'], '核对': sorted(split)})
         if len(split) > 1:
             shared.update(split)
 
@@ -1458,7 +1553,7 @@ def check_share_and_tiers(data, prices, lo_ev, lo_cs, events, costs):
         else:
             # 旧导出没有当时的模型行，仍允许整张表匹配任一截止点。
             today = local(parse_ts(overview_app['generatedAt'])).date()
-            included = overview_app['gemini']['included']
+            included = overview_app.get('gemini', {}).get('included', True)
             bad = tier_errors(tiers, model_tiers(events, prices, today, included))
             if bad and not tier_errors(tiers, model_tiers(lo_ev, prices, today, included)):
                 bad = []
@@ -1466,25 +1561,32 @@ def check_share_and_tiers(data, prices, lo_ev, lo_cs, events, costs):
 
     for rng, app in data.get('share', {}).items():
         today = local(parse_ts(app['generatedAt'])).date()
-        included = app['gemini']['included']
+        included = app.get('gemini', {}).get('included', True)
         lo, hi = share(lo_ev, lo_cs, rng, today, included), share(events, costs, rng, today, included)
         tokens, usd = app['totalTokens'], app['totalCost']['usd']
-        lower_usd = lo['totalCost'] if lo['totalTokens'] else None
+        before, after = lo['usage']['total'], hi['usage']['total']
+        growth = model_growth(app.get('byModel'), [before])
         ok = (app['range'] == rng and app['from'] in (lo['from'], hi['from'])
               and within(tokens, lo['totalTokens'], hi['totalTokens'])
-              and (usd == 0 if tokens == 0 else series_cost_within(usd, lower_usd, hi['totalCost'])))
+              and usage_cost_within(tokens, usd, before, after, growth))
         if 'unknownTokens' in app['totalCost']:
             ok = ok and within(app['totalCost']['unknownTokens'], lo['unknownTokens'], hi['unknownTokens'])
         check(f'百分比 {rng} · 起点、总用量、总费用和未知用量', ok, {'TokenDock': [app['from'], tokens, usd, app['totalCost'].get('unknownTokens')],
               '核对': [[s['from'], s['totalTokens'], s['totalCost'], s['unknownTokens']] for s in (lo, hi)]})
-        for name in ('byTool', 'byModel', 'byHarness'):
+        for name in ('byTool', 'byModel', 'byHarness', 'byChannel'):
+            if name == 'byChannel' and name not in app:
+                continue
+            if name == 'byModel' and name not in app:
+                print(f'跳过：百分比 {rng} · 按模型分组（旧版导出没有 byModel）')
+                continue
             if name == 'byHarness' and name not in app:
                 if name in overview_app:
                     check(f'百分比 {rng} · 按客户端分组', False, '缺少 byHarness')
                 else:
                     print(f'跳过：百分比 {rng} · 按客户端分组（旧版导出没有这些字段）')
                 continue
-            bad = share_group_errors(app[name], lo[name], hi[name], tokens, usd)
+            usage = lo['usage'][name], hi['usage'][name]
+            bad = share_group_errors(app[name], lo[name], hi[name], tokens, usd, usage, growth)
             if name == 'byTool':
                 bad.extend(vendor_tool_errors(app[name]))
             if name == 'byModel':
@@ -1631,9 +1733,10 @@ def main():
     L, H = overview(lo_ev, lo_cs, today, model_key, included), overview(events, costs, today, model_key, included)
     check('概览 · 总 token', within(ov_app['totalTokens'], L['totalTokens'], H['totalTokens']), [ov_app['totalTokens'], L['totalTokens'], H['totalTokens']])
     cost = ov_app['totalCost']
+    growth = model_growth(ov_app.get('byModel'), [L['usage']['total']])
     missing = [unpriced_for_export(s['unpriced'], cost) for s in (L, H)]
     check('概览 · 总费用、没单价的模型和未知用量',
-          cost_within(ov_app['totalTokens'], cost['usd'], L['totalTokens'], L['totalCost'], H['totalTokens'], H['totalCost'])
+          usage_cost_within(ov_app['totalTokens'], cost['usd'], L['usage']['total'], H['usage']['total'], growth)
           and missing[0] <= set(cost['unpricedModels']) <= missing[1]
           and ('unknownTokens' not in cost or within(cost['unknownTokens'], L['unknownTokens'], H['unknownTokens'])),
           [cost, L['totalCost'], H['totalCost'], list(map(sorted, missing)), [L['unknownTokens'], H['unknownTokens']]])
@@ -1644,12 +1747,20 @@ def main():
     check('概览 · 峰值日', (peak is None) == (ov_app['totalTokens'] == 0)
           and peak_ok(peak, L['dayTokens'], H['dayTokens'], ov_app['heatmap']), [peak, L['peakDay'], H['peakDay']])
     # 导出后新增的模型可能已超过原来的第一名。按同一份概览中逐项核对的模型用量取第一名。
-    top = H['topModel'] if L['totalTokens'] == H['totalTokens'] else max(
-        ov_app['byModel'], key=lambda row: row['tokens'], default={}).get('id')
-    check('概览 · 最常用模型', (ov_app['topModel'] or {}).get('model') == top, [ov_app['topModel'], top])
-    heat_bad = [h for h in ov_app['heatmap'] if h['date'] not in H['heatmap']
-                or not within(h['tokens'], L['heatmap'][h['date']][0], H['heatmap'][h['date']][0])
-                or not cost_within(h['tokens'], h['costUsd'], *L['heatmap'][h['date']], *H['heatmap'][h['date']])]
+    if 'byModel' not in ov_app and ov_app['totalTokens'] not in (L['totalTokens'], H['totalTokens']):
+        print('跳过：概览 · 最常用模型（旧版导出没有 byModel，用量介于两个截止点之间）')
+    else:
+        if 'byModel' not in ov_app or (L['totalTokens'] == H['totalTokens'] and H['totalTokens'] > 0):
+            top = (H if ov_app['totalTokens'] == H['totalTokens'] else L)['topModel']
+        else:
+            top = max(ov_app['byModel'], key=lambda row: row['tokens'], default={}).get('id')
+        check('概览 · 最常用模型', (ov_app['topModel'] or {}).get('model') == top, [ov_app['topModel'], top])
+    heat_bad = []
+    for cell in ov_app['heatmap']:
+        before, after = (s['usage']['heatmap'].get(cell['date']) for s in (L, H))
+        if (after is None or not within(cell['tokens'], before.tokens, after.tokens)
+                or not usage_cost_within(cell['tokens'], cell['costUsd'], before, after, growth)):
+            heat_bad.append(cell)
     heat_dates = {h['date'] for h in ov_app['heatmap']}
     check('概览 · 热力图每一天的 token 和费用（过完的日子一模一样）',
           not heat_bad and len(ov_app['heatmap']) == len(heat_dates) and heat_dates == H['heatmap'].keys(),
@@ -1675,6 +1786,8 @@ def main():
         TL = trend(lo_ev, lo_cs, q['groupBy'], q['range'], t_today, first_day, model_key)
         TH = trend(events, costs, q['groupBy'], q['range'], t_today, first_day, model_key)
         check_trend_legend(key, t_app, TL['series'], TH['series'], data)
+        chart = matching_model_trend(t_app, data)
+        models_by_bucket = {r['start']: r['bySeries'] for r in chart['bars']} if chart else {}
         rows = t_app['bars']
         bad = []
         starts = [r['start'] for r in rows]
@@ -1688,28 +1801,40 @@ def main():
             l, h = TL['buckets'].get(r['start']), TH['buckets'].get(r['start'])
             if h is None:
                 continue
+            before, early_series = TL['usage'][r['start']]
+            after, series = TH['usage'][r['start']]
+            growth = model_growth(models_by_bucket.get(r['start']), [before])
             wrong = []
             if not within(r['totalTokens'], l['totalTokens'], h['totalTokens']):
                 wrong.append('totalTokens')
-            if not cost_within(r['totalTokens'], r['costUsd'], l['totalTokens'], l['costUsd'], h['totalTokens'], h['costUsd']):
+            if not usage_cost_within(r['totalTokens'], r['costUsd'], before, after, growth):
                 wrong.append('costUsd')
             ser = r['bySeries'].keys() | l['bySeries'].keys() | h['bySeries'].keys()
             if any(not within(r['bySeries'].get(s, 0), l['bySeries'].get(s, 0), h['bySeries'].get(s, 0)) for s in ser):
                 wrong.append('bySeries')
             series_costs = r.get('costBySeries')
-            hi_costs, lo_costs = h['costBySeries'], l['costBySeries']
             if series_costs is None or series_costs.keys() != r['bySeries'].keys() or any(
-                s not in hi_costs or not series_cost_within(cost, lo_costs.get(s), hi_costs[s])
+                s not in series or not usage_cost_within(r['bySeries'][s], cost, early_series.get(s, Tot()), series[s], growth)
                 for s, cost in series_costs.items()
             ):
                 wrong.append('costBySeries')
+            else:
+                subtotal = sum_costs((n, series_costs[s]) for s, n in r['bySeries'].items())
+                if sum(r['bySeries'].values()) != r['totalTokens']:
+                    wrong.append('totalTokens')
+                if not within(r['costUsd'], subtotal, subtotal):
+                    wrong.append('costUsd')
             if wrong:
                 bad.append({'start': r['start'], '字段': wrong, 'TokenDock': {f: r.get(f) for f in wrong}, '核对': {f: h[f] for f in wrong}})
         check(f'趋势 {key} · 每桶的用量和费用总计与分组', not bad, bad[:4] or {'桶数': len(rows)})
 
     # 4) 手算三个模型，和上面逐次相乘的结果核对
     hand = []
-    for model in ('claude-opus-5-5', 'gpt-6.2-sol', 'gemini-3.8-flash-n'):
+    hand_models = ('claude-opus-5-5', 'gpt-6.2-sol', 'gemini-3.8-flash-n')
+    if 'byModel' not in ov_app:
+        print('跳过：手算模型费用（旧版概览没有 byModel）')
+        hand_models = ()
+    for model in hand_models:
         app_item = next((i for i in ov_app['byModel'] if i['id'] == model), None)
         if app_item is None and not any(e.model == model and e.tokens for e in lo_ev):
             continue  # 空概览或仅在晚截止点出现的模型，没有导出行可供手算核对。
@@ -2140,6 +2265,23 @@ def self_test():
     expect('原数和千倍写法互补，第二段优先且零价有效',
            [same.rates(k, True) for k in ('qwen-explicit', 'qwen-mixed')],
            [(7e-6, 8e-6, 1e-7, 4e-6, 4e-6), (7e-6, 6e-6, 0, 4e-6, 4e-6)])
+    second = part(32000, 128000, 3e-6, 6e-6)
+    mixed_direct = Prices(Prices.from_raw({
+        'qwen-direct': dict(base, input_cost_per_token_above_32k_tokens=3e-6, output_cost_per_token_above_32k_tokens=6e-6,
+                            input_cost_per_token_above_32000_tokens=7e-6, tiered_pricing=[part(0, 32000, 9e-6, 18e-6), second]),
+        'opencode/gpt-5.5': dict(input_cost_per_token=5e-6, output_cost_per_token=30e-6,
+                                tiered_pricing=[part(0, 272000, 5e-6, 30e-6), part(272000, 1050000, 1e-5, 45e-6)]),
+        'offset': dict(base, tiered_pricing=[part(1, 32000, 9e-6, 18e-6), second]),
+        'fraction': dict(base, tiered_pricing=[part(0, 1.5, 9e-6, 18e-6), second]),
+        'incomplete': dict(base, tiered_pricing=[first, {'input_cost_per_token': 3e-6}]),
+    }))
+    expect('普通价与三种阶梯并存，门槛内用普通价，超过门槛用第二段',
+           [round(mixed_direct.cost(Ev('zed', 'qwen-direct', 0, n, 0, 0, 0, 0)), 9) for n in (32000, 32001)], [0.032, 0.096003])
+    expect('普通价和分段表并存，无显式阶梯仍取第二段',
+           (mixed_direct.tier('opencode/gpt-5.5'), mixed_direct.rates('opencode/gpt-5.5', True)[:2]), (272000, (1e-5, 45e-6)))
+    expect('首段起点或上限错误、第二段缺输出价，保留普通价而没有阶梯',
+           [(mixed_direct.tier(k), mixed_direct.rates(k, False)[:2]) for k in ('offset', 'fraction', 'incomplete')],
+           [(None, (1e-6, 2e-6))] * 3)
     direct = Prices(Prices.from_raw({
         'target': raw['gpt-x'], 'own': dict(base, alias_of='target'), 'via': {'alias_of': 'own'},
         'dangling': dict(base, alias_of='absent'), 'broken': dict(base, input_cost_per_token=-1, alias_of='target'),
@@ -2398,6 +2540,7 @@ def self_test():
         return breakdown(key, n, None, missing=['internal'])
 
     for title, lower, upper, split, tool, ok in [
+        ('厂商合计只有 10，即使晚截止点已增至 70 也无法反超', (0, 0), (90, 70), (90, 10), 'other', False),
         ('中途反超', (40, 10), (100, 60), (45, 55), 'other', True),
         ('扣掉另一家下限后无法反超', (55, 10), (100, 60), (55, 45), 'other', False),
         ('达到上限也分不完总量', (40, 10), (100, 49), (51, 49), 'other', False),
@@ -2507,6 +2650,25 @@ def self_test():
     expect('百分比误用厂商替换客户端要报错', share_checks(dict(one, byHarness=one['byTool']), usage, usage), [True] * 3 + [False])
     bad_vendor = [dict(one['byModel'][0], tool='other'), *one['byModel'][1:]]
     expect('百分比模型行标错厂商要报错', share_checks(dict(one, byModel=bad_vendor), usage, usage), [True, True, False])
+
+    # 历史总量一直由 Codex 领先。只看今天，早晚两个截止点之间 Zed 可以反超。
+    history = [Ev('codex', 'internal', midnight - 1, 500, 0, 0, 0, 0)]
+    history += [Ev(client, 'internal', midnight + i, n, 0, 0, 0, 0)
+                for i, (client, n) in enumerate([('codex', 40), ('zed', 10), ('zed', 50), ('codex', 60)])]
+    for codex, tool, ok in [(45, 'other', True), (45, 'codex', False), (50, 'codex', True), (50, 'other', False)]:
+        current = dict(one, totalCost=dict(usd=None), byTool=items({'codex': (codex, None), 'other': (100 - codex, None)}),
+                       byModel=[dict(items({'internal': (100, None)})[0], tool=tool)])
+        expect(f'百分比按当天厂商合计判定反超和并列，Codex {codex}，标为 {tool}',
+               share_checks(current, history[:3], history), [True, True, ok])
+
+    # 两个模型共用一家厂商。扣除独占模型的 60 后，internal 的 40 里只能有 10 归 Codex。
+    both = [Ev(client, model, midnight, n, 0, 0, 0, 0)
+            for client, model, n in [('codex', 'gpt-missing', 60), ('codex', 'internal', 40), ('zed', 'internal', 40)]]
+    for tool, ok in [('other', True), ('codex', False)]:
+        models = items({'gpt-missing': (60, None), 'internal': (40, None)})
+        models[1]['tool'] = tool
+        current = dict(one, totalCost=dict(usd=None), byTool=items({'codex': (70, None), 'other': (30, None)}), byModel=models)
+        expect('百分比扣除其他模型份额后判定共用模型厂商 ' + tool, share_checks(current, [], both), [True, True, ok])
 
     # 两家从各 100 增到各 200。两组单独核对都在范围内，合计和各自占比也都正确。
     growing = [Ev(client, model, midnight + i, 100, 0, 0, 0, 0)
@@ -2633,19 +2795,25 @@ def self_test():
         # 两个检查都执行原函数，另记调用次数，防止少做检查却仍然全通过。
         raw_check, groups_check = Mock(wraps=raw_price_errors), Mock(wraps=check_overview_groups)
 
-        def run_export(app, price_rows=rows, trends=None):
-            data_file = write_json(root / 'dashboard.json', dict(exportedAt=cutoff, overview=app, trends=trends or {},
-                                   pricing=dict(source='litellm', rows=price_rows), priceSnapshot=dict(cacheFile='cache.json')))
+        def run_export(app, price_rows=rows, trends=None, shares=None, overrides=(), skips=None):
+            data = dict(exportedAt=cutoff, overview=app, trends=trends or {}, pricing=dict(source='litellm', rows=price_rows),
+                        priceSnapshot=dict(cacheFile='cache.json', overrides=overrides))
+            if shares is not None:
+                data['share'] = shares
+            data_file = write_json(root / 'dashboard.json', data)
             argv = [__file__, '--data', data_file, '--prices', raw_file, '--out', str(out_file)]
             status = None
             with (patch.dict(os.environ, clear=True), patch.object(sys, 'argv', argv),
                   patch.dict(globals(), HOME=tmp, HERE=str(root / 'scripts'), results=[],
                              raw_price_errors=raw_check, check_overview_groups=groups_check),
-                  contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO()))):
+                  contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())) as output):
                 try:
                     main()
                 except SystemExit as exc:
                     status = exc.code
+                if skips is not None:
+                    output.flush()
+                    skips.extend(line for line in output.buffer.getvalue().decode().splitlines() if line.startswith('跳过：'))
             return status, json.loads(out_file.read_text(encoding='utf-8'))
 
         sample_log(midnight)
@@ -2670,6 +2838,22 @@ def self_test():
         expect('main() 通道合计翻倍，只有通道分组应失败',
                (status, ['按通道' in r['name'] for r in result['results'] if not r['pass']]), (1, [True]))
 
+        # 省略整个模型列表，手算的三个模型仍在日志中。级别表和其他分组必须继续核对。
+        old = {k: v for k, v in export.items() if k != 'byModel'}
+        old['modelTiers'] = {model: dict(tool=vendor, rank=0, count=1, priced=True, pos=0, steps=0) for model, vendor, _ in samples}
+        for extra in (0, 100):
+            sample_log(midnight, extra)
+            skips = []
+            status, result = run_export(old, skips=skips)
+            names = [r['name'] for r in result['results']]
+            expect(f'main() 旧概览无 byModel，新增 {extra} token，跳过模型分组和手算，仍核对级别表',
+                   (status, any('模型级别' in name for name in names), any('按模型分组' in s for s in skips),
+                    any('手算' in s for s in skips)), (0, True, True, True))
+            status, result = run_export(dict(old, modelTiers={}, byChannel=[]))
+            failed = [r['name'] for r in result['results'] if not r['pass']]
+            expect('main() 旧概览不放过错误级别表和通道',
+                   (status, any('模型级别' in name for name in failed), any('按通道' in name for name in failed)), (1, True, True))
+
         sample_log(midnight - 1, 150)
         prev_heat = heat[:-2] + [dict(heat[-2], tokens=100, costUsd=100e-6), dict(heat[-1], tokens=0, costUsd=0)]
         for n, code in [(100, 0), (145, 1)]:
@@ -2687,6 +2871,147 @@ def self_test():
         status, result = run_export(empty, [], {'all': blank})
         expect('main() 无用量、无峰值、无最常用模型，全部趋势为空桶',
                (status, result['events'], result['pass'] == result['total']), (0, 0, True))
+
+        # 同一天的中间快照。用合成 Claude 日志走正式读入和查价，导出中的金额独立给出。
+        def iso(ms):
+            return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).isoformat()
+
+        def claude_log(*entries):
+            path = root / '.claude' / 'projects' / 'test' / 'session.jsonl'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('w', encoding='utf-8') as f:
+                for i, (ts, model, n) in enumerate(entries):
+                    message = dict(id=str(i), model=model, usage=dict(input_tokens=n, output_tokens=0))
+                    f.write(json.dumps(dict(type='assistant', sessionId='test', timestamp=iso(ts), message=message)) + '\n')
+
+        def snapshot(model, n, usd, priced=True):
+            missing = [] if priced else [model]
+            row = dict(breakdown(model, n, usd, missing=missing), sharePercent=100, tool='codex')
+            return dict(export, generatedAt=iso(cutoff - 30000), gemini=dict(included=True), messages=1, totalTokens=n,
+                        totalCost=dict(usd=usd, unpricedModels=missing, unknownTokens=0), topModel=dict(model=model),
+                        peakDay=dict(date=today.isoformat(), tokens=n), heatmap=heat[:-1] + [dict(heat[-1], tokens=n, costUsd=usd)],
+                        byModel=[row], byTool=[dict(row, id='codex')], byHarness=[dict(row, id='claude')],
+                        byChannel=[dict(row, id='direct:claude')])
+
+        def daily_share(app):
+            result = {k: app[k] for k in ('generatedAt', 'gemini', 'totalTokens', 'totalCost')}
+            result.update(range='1d', **{'from': today.isoformat()})
+            for name in ('byTool', 'byModel', 'byHarness', 'byChannel'):
+                result[name] = [dict(row, costSharePercent=100 if row['costUsd'] else None)
+                                for row in app[name] if row['tokens']]
+            return {'1d': result}
+
+        def charts(app):
+            result = {}
+            for group_by, key in [('tool', 'byTool'), ('model', 'byModel'), ('harness', 'byHarness')]:
+                used = [row for row in app[key] if row['tokens']]
+                bar = dict(start=monday(today).isoformat(), totalTokens=app['totalTokens'], costUsd=app['totalCost']['usd'],
+                           bySeries={r['id']: r['tokens'] for r in used}, costBySeries={r['id']: r['costUsd'] for r in used})
+                result[group_by] = dict(blank, query=dict(groupBy=group_by, range='all'), bars=[bar], series=app[key])
+            return result
+
+        def gpt_price(unit):
+            overrides = [dict(model='gpt-x', input=unit * 1e-6, output=0, cacheRead=None, cacheWrite=None, cacheWrite1h=None)]
+            price = dict(model='gpt-x', tokens=100, tool='codex', source='override', matchedKey=None,
+                         per1M=dict(input=unit, output=0), longContext=None)
+            return price, overrides
+
+        middle, later = cutoff - 40000, cutoff - 1
+        claude_log((middle, 'gpt-x', 100), (later, 'gpt-x', 100))
+        for unit in (0, 1):
+            price, overrides = gpt_price(unit)
+            app = snapshot('gpt-x', 100, unit * 100e-6)
+            status, result = run_export(app, [price], charts(app), daily_share(app), overrides)
+            expect(f'main() 首个有价模型在中途出现，单价 {unit} 美元/百万，费用含免费零价', (status, result['events']), (0, 2))
+            lost = snapshot('gpt-x', 100, None)
+            status, result = run_export(lost, [price], charts(lost), daily_share(lost), overrides)
+            failed = [r['name'] for r in result['results'] if not r['pass']]
+            expect(f'main() 单价 {unit}，100/200 token 的费用和费用占比全部清空，概览、热力图、分组、百分比、趋势均应报错',
+                   (status, [sum(name.startswith(label) for name in failed) for label in ('概览', '百分比', '趋势')]),
+                   (1, [6, 5, 6]))
+
+        price, overrides = gpt_price(1)
+        app = snapshot('gpt-x', 100, 100e-6)
+        old = {k: v for k, v in app.items() if k != 'byModel'}
+        old['modelTiers'] = {'gpt-x': dict(tool='codex', rank=0, count=1, priced=True, pos=0, steps=0)}
+        old_percent = daily_share(app)
+        old_percent['1d'].pop('byModel')
+        skips = []
+        status, result = run_export(old, [price], charts(app), old_percent, overrides, skips)
+        expect('main() 旧导出用量介于两个截止点之间，不猜最常用模型，百分比的其他分组继续核对',
+               (status, any('最常用模型' in s for s in skips), any('百分比' in s for s in skips),
+                any('百分比 1d · byTool' in r['name'] for r in result['results'])), (0, True, True, True))
+
+        claude_log((middle, 'gpt-missing', 100), (later, 'gpt-x', 100))
+        app = snapshot('gpt-missing', 100, None, priced=False)
+        absent = dict(tool='codex', model='gpt-missing', tokens=100, source='missing', matchedKey=None)
+        status, result = run_export(app, [absent], charts(app), daily_share(app), overrides)
+        expect('main() 首笔有价用量之前只有缺价模型，费用应为空', (status, result['events']), (0, 2))
+
+        # 昨天已有的 100 个缺价 token 不能再拿来解释今天消失的费用。
+        mixed = [Ev('claude', name, ts, 100, 0, 0, 0, 0) for ts, name in
+                 [(midnight - 1, 'gpt-missing'), (middle, 'gpt-x'), (later, 'gpt-missing')]]
+        before = overview(mixed[:1], [None], today)
+        after = overview(mixed, [None, 100e-6, None], today)
+        added = model_growth({'gpt-missing': 100, 'gpt-x': 100}, [before['usage']['total']])
+        days = [s['usage']['heatmap'][today.isoformat()] for s in (before, after)]
+        expect('热力图按当天可能的缺价用量核对费用', [usage_cost_within(100, c, *days, added) for c in (100e-6, None)],
+               [True, False])
+
+        zero = dict(breakdown('claude-zero', 0, 0), tool='claude')
+        app = snapshot('gpt-x', 50, 50e-6)
+        app['messages'] = 2
+        app['byModel'].append(zero)
+        app['byTool'].append(dict(zero, id='claude'))
+        app['modelTiers'] = {'gpt-x': dict(tool='codex', rank=0, count=1, priced=True, pos=0, steps=0)}
+        prices_zero = [dict(price, tokens=50), dict(absent, tool='claude', model='claude-zero', tokens=0)]
+        for extra in ([], [(later, 'claude-zero', 60)]):
+            claude_log((midnight, 'claude-zero', 0), (midnight, 'gpt-x', 50), *extra)
+            status, result = run_export(app, prices_zero, charts(app), daily_share(app), overrides)
+            expect('main() 保留日志中的零用量模型、厂商和图例，级别表只列正用量模型',
+                   (status, result['events']), (0, 2 + len(extra)))
+        for change in (dict(id='phantom'), dict(costUsd=None), dict(costUsd=1), dict(sharePercent=1)):
+            wrong = dict(app, byModel=[app['byModel'][0], dict(zero, **change)])
+            status, result = run_export(wrong, prices_zero, charts(wrong), overrides=overrides)
+            failed = [r['name'] for r in result['results'] if not r['pass']]
+            expect(f'main() 拒绝虚构或费用占比有误的零用量行 {change}',
+                   (status, any('按模型' in name for name in failed), any('图例' in name for name in failed)), (1, True, True))
+
+        # Codex、Zed 共用 internal。概览里 90 / 10，导出前 Zed 又多 60。
+        claude_log()
+        codex_file = root / '.codex' / 'archived_sessions' / 'rollout-test.jsonl'
+        codex_file.parent.mkdir(parents=True)
+        with patch.dict(os.environ, clear=True), patch.dict(globals(), HOME=tmp):
+            zed_file = Path(zed_threads_file())
+        zed_file.parent.mkdir(parents=True)
+        shared = snapshot('internal', 100, None, priced=False)
+        shared.update(messages=2, byTool=[shared_row('codex', 90), shared_row('other', 10)],
+                      byHarness=[shared_row('codex', 90), shared_row('zed', 10)],
+                      byChannel=[shared_row('direct:codex', 90), shared_row('direct:zed', 10)],
+                      modelTiers={'internal': dict(tool='codex', rank=0, count=1, priced=False, pos=0, steps=0)})
+        shared_prices = [dict(absent, model='internal', tool=r['id'], tokens=r['tokens']) for r in shared['byTool']]
+        for growing in (False, True):
+            when = iso(middle if growing else midnight)
+            records = [dict(type='turn_context', payload=dict(model='internal')),
+                       dict(type='token_usage_record', timestamp=when,
+                            payload=dict(thread_id='test', response_id='1', usage=dict(input_tokens=90)))]
+            codex_file.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+            with contextlib.closing(sqlite3.connect(zed_file)) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, updated_at TEXT, data_type TEXT, data BLOB)')
+                for i, (ts, n) in enumerate([(when, 10)] + ([(iso(later), 60)] if growing else [])):
+                    thread = dict(model=dict(model='internal'), cumulative_token_usage=dict(input_tokens=n))
+                    db.execute("INSERT OR REPLACE INTO threads VALUES (?, ?, 'json', ?)", (i, ts, json.dumps(thread).encode()))
+                db.commit()
+            status, result = run_export(shared, shared_prices, shares=daily_share(shared))
+            expect(f'main() 共用模型以当时的 90 / 10 为准，随后增长={growing}', (status, result['events']), (0, 2 + growing))
+            wrong = dict(shared, byModel=[dict(shared['byModel'][0], tool='other')],
+                         modelTiers={'internal': dict(shared['modelTiers']['internal'], tool='other')})
+            status, result = run_export(wrong, shared_prices, shares=daily_share(shared))
+            expect('main() 共用模型的概览行和级别表同时错标 other，独立按厂商合计检出',
+                   (status, ['按模型' in r['name'] for r in result['results'] if not r['pass']]), (1, [True]))
+            status, result = run_export(shared, shared_prices, shares=daily_share(wrong))
+            expect('main() 只错标百分比的共用模型厂商也应检出',
+                   (status, ['百分比 1d · byModel' in r['name'] for r in result['results'] if not r['pass']]), (1, [True]))
 
     if failures:
         print(f'自测通过 {count - len(failures)}，失败 {len(failures)}：\n' + '\n'.join(failures))

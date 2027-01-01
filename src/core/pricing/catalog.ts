@@ -58,14 +58,14 @@ function trimLongContext(price: Record<string, unknown>): StoredPrice['longConte
 }
 
 /**
- * 通义千问、豆包的单价按输入长度分段写在 tiered_pricing 里，没有普通的单价字段：第一段当基础价，第二段当长上下文价。
+ * 没有普通输入价时才用 tiered_pricing 第一段做基础价。两种写法并存时，第二段仍参与长上下文报价合并。
  * 我们只支持一个门槛，分三段以上的，更长的部分也按第二段算（会算少）。
  */
 function flattenTiers(price: Record<string, unknown>): Record<string, unknown> {
-  if (typeof price.input_cost_per_token === 'number' || !Array.isArray(price.tiered_pricing)) return price;
+  if (!Array.isArray(price.tiered_pricing)) return price;
   const [first, second] = price.tiered_pricing as unknown[];
   if (!isRecord(first) || !Array.isArray(first.range) || first.range[0] !== 0) return price;
-  const flat = { ...price, ...first };
+  const flat = typeof price.input_cost_per_token === 'number' ? { ...price } : { ...price, ...first };
   const threshold: unknown = first.range[1];
   if (!isRecord(second) || typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold <= 0) return flat;
   const suffix = `_above_${threshold}_tokens`;
