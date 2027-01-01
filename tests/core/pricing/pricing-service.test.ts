@@ -282,6 +282,34 @@ describe('价格表更新', () => {
     expect(service.resolve('qwen-both')?.price.base.input).toBe(bareRates.input_cost_per_token);
   });
 
+  it('同一门槛逐项合并原数和千倍写法，分段表第二段的单价优先', async () => {
+    const explicit = {
+      input_cost_per_token_above_32k_tokens: 7e-6,
+      output_cost_per_token_above_32000_tokens: 8e-6,
+      cache_read_input_token_cost_above_32k_tokens: 1e-7,
+      cache_creation_input_token_cost_above_32000_tokens: 4e-6,
+    };
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'qwen-explicit': { ...bareRates, ...explicit },
+      'qwen-mixed': {
+        ...explicit,
+        input_cost_per_token_above_32000_tokens: 9e-6,
+        tiered_pricing: [
+          { ...bareRates, range: [0, 32_000] },
+          { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: null, cache_read_input_token_cost: 0 },
+        ],
+      },
+    }));
+    await service.syncIfDue();
+    expect(service.resolve('qwen-explicit')?.price.longContext).toEqual({
+      threshold: 32_000, rates: { input: 7e-6, output: 8e-6, cacheRead: 1e-7, cacheWrite: 4e-6, cacheWrite1h: null },
+    });
+    expect(service.resolve('qwen-mixed')?.price.longContext).toEqual({
+      threshold: 32_000, rates: { input: 3e-6, output: 8e-6, cacheRead: 0, cacheWrite: 4e-6, cacheWrite1h: null },
+    });
+  });
+
   it('LiteLLM 没有的官方价用补充表，收录以后改用 LiteLLM 单价', async () => {
     const extra = { matchedKey: 'models.dev/minimax/MiniMax-M4', source: 'bundled', price: { base: { input: 8e-7, output: 3.1e-6 } } };
     await service.load();
@@ -761,6 +789,25 @@ describe('历史用量按现价重算', () => {
       expect(overview.totalCost).toEqual({ usd: null, unpricedModels: [], unknownTokens: 70 });
       expect(overview.byModel).toMatchObject([{ id: 'unknown', tokens: 70, costUsd: null }]);
       expect(pricing.state(usedModels(store)).rows).toEqual([]);
+    });
+  });
+
+  it('32k 输入价与第二段门槛相同，32,001 个输入 token 整次按第二段收费', async () => {
+    await withStore(async (store, pricing) => {
+      harness.request.mockResolvedValue(ok({
+        ...fullTable(),
+        'qwen-parts': {
+          input_cost_per_token_above_32k_tokens: 3e-6,
+          tiered_pricing: [
+            { ...bareRates, range: [0, 32_000] },
+            { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: 6e-6 },
+          ],
+        },
+      }));
+      await pricing.syncIfDue();
+      store.upsertEvents([event('long', START - DAY, 'qwen-parts', 32_001)]);
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalCost.usd).toBeCloseTo(0.096003, 12);
     });
   });
 
