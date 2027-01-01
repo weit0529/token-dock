@@ -2514,6 +2514,13 @@ def self_test():
         only_a[key] = [breakdown(a, 100, 1)]
         doubled[key] = [dict(breakdown(k, 100, 1), sharePercent=50) for k in (a, b)]
     expect('概览：只含 A 时无需列出新增的 B', outcomes(check_overview_groups, only_a, early, late), [True] * 4)
+    zero_model = dict(only_a, byModel=only_a['byModel'] + [breakdown('claude-x', 0, 0)])
+    expect('概览：两截止点之间才出现的 claude-x 只有正用量，不能列零用量行',
+           outcomes(check_overview_groups, zero_model, early, late), [True, False, True, True])
+    zero_event = Ev('zed', 'claude-x', cutoff - 2, 0, 0, 0, 0, 0, 'B')
+    late_with_zero = overview([arrivals[0], zero_event, arrivals[1]], [1, 0, 1], today)
+    expect('概览：claude-x 在正用量之前另有零用量记录，允许同一行',
+           outcomes(check_overview_groups, zero_model, early, late_with_zero), [True] * 4)
     wrong = dict(only_a, byModel=[dict(only_a['byModel'][0], tool='claude')])
     expect('概览：gpt-x 的 100 token 全属 codex，不能标为 claude',
            outcomes(check_overview_groups, wrong, early, early), [True, False, True, True])
