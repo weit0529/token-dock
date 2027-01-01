@@ -310,6 +310,28 @@ describe('价格表更新', () => {
     });
   });
 
+  it('普通价保留为基础价，只有合法分段才增加长上下文档', async () => {
+    const first = { range: [0, 272_000], input_cost_per_token: 5e-6, output_cost_per_token: 30e-6, cache_read_input_token_cost: 0 };
+    const second = { range: [272_000, 1_050_000], input_cost_per_token: 1e-5, output_cost_per_token: 45e-6 };
+    const mixed = (range: number[]) => ({ ...bareRates, tiered_pricing: [{ ...first, range }, second] });
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'opencode/gpt-5.5': { input_cost_per_token: 5e-6, output_cost_per_token: 30e-6, tiered_pricing: [first, second] },
+      'qwen-direct': mixed(first.range),
+      'qwen-offset': mixed([1, 272_000]),
+      'qwen-fraction': mixed([0, 1.5]),
+      'qwen-incomplete': { ...bareRates, tiered_pricing: [first, { input_cost_per_token: 1e-5 }] },
+    }));
+    await service.syncIfDue();
+    const longContext = { threshold: 272_000, rates: { input: 1e-5, output: 45e-6 } };
+    expect(service.resolve('opencode/gpt-5.5')?.price).toMatchObject({ base: { input: 5e-6 }, longContext });
+    const base = { input: 1e-6, output: 2e-6, cacheRead: null };
+    expect(service.resolve('qwen-direct')?.price).toMatchObject({ base, longContext });
+    for (const name of ['qwen-offset', 'qwen-fraction', 'qwen-incomplete']) {
+      expect(service.resolve(name)?.price).toMatchObject({ base, longContext: null });
+    }
+  });
+
   it('LiteLLM 没有的官方价用补充表，收录以后改用 LiteLLM 单价', async () => {
     const extra = { matchedKey: 'models.dev/minimax/MiniMax-M4', source: 'bundled', price: { base: { input: 8e-7, output: 3.1e-6 } } };
     await service.load();
@@ -806,6 +828,29 @@ describe('历史用量按现价重算', () => {
       }));
       await pricing.syncIfDue();
       store.upsertEvents([event('long', START - DAY, 'qwen-parts', 32_001)]);
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalCost.usd).toBeCloseTo(0.096003, 12);
+    });
+  });
+
+  it('普通价和三种阶梯并存，32,001 个输入 token 按第二段收费', async () => {
+    await withStore(async (store, pricing) => {
+      harness.request.mockResolvedValue(ok({
+        ...fullTable(),
+        'qwen-direct': {
+          ...bareRates,
+          input_cost_per_token_above_32k_tokens: 3e-6,
+          output_cost_per_token_above_32k_tokens: 6e-6,
+          input_cost_per_token_above_32000_tokens: 7e-6,
+          tiered_pricing: [
+            { range: [0, 32_000], input_cost_per_token: 9e-6, output_cost_per_token: 18e-6 },
+            { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: 6e-6 },
+          ],
+        },
+      }));
+      await pricing.syncIfDue();
+      expect(pricing.resolve('qwen-direct')?.price.base).toMatchObject({ input: 1e-6, output: 2e-6 });
+      store.upsertEvents([event('direct-long', START - DAY, 'qwen-direct', 32_001)]);
       const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
       expect(overview.totalCost.usd).toBeCloseTo(0.096003, 12);
     });
