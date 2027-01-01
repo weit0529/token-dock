@@ -22,6 +22,7 @@ it('编辑框预填的单价没有浮点误差，空的单价预填成空', () =
   expect(draftText(0)).toBe('0');
   expect(draftText(12.345)).toBe('12.345');
   expect(draftText(9999.9999999999)).toBe('9999.9999999999');
+  expect(draftText(9999.999999999998)).toBe('9999.999999999998');
   expect(draftText(null)).toBe('');
 });
 

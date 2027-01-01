@@ -23,9 +23,11 @@ export function fieldsOf(r: ModelPriceRow): typeof FIELDS {
 export function invalidText(key: keyof Per1M): string {
   return `请输入 0 以上、小于 10000 的有效${[...FIELDS, FIELD_1H].find((f) => f.key === key)!.label}单价`;
 }
-/** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉；误差只在第 16 位，前 15 位照原样。 */
+/** 编辑框里预填的数：每 token 单价乘一百万会带出浮点误差（0.09999999999999999），去掉；误差只在第 16 位，前 15 位照原样。去掉后到了 10000 的不去，不然预填的数存不回去。 */
 export function draftText(v: number | null | undefined): string {
-  return v == null ? '' : String(Number(v.toPrecision(15)));
+  if (v == null) return '';
+  const rounded = Number(v.toPrecision(15));
+  return String(v < 10000 && rounded >= 10000 ? v : rounded);
 }
 
 const SAVE_FAILED = '保存失败：后台统计服务无响应，请稍后重试。';
