@@ -29,27 +29,30 @@ function numberOrNull(value: unknown): number | null {
 }
 
 function trimLongContext(price: Record<string, unknown>): StoredPrice['longContext'] {
-  let smallest: { threshold: number; tier: string; input: number } | null = null;
-  for (const [field, input] of Object.entries(price)) {
-    const tier = /^input_cost_per_token_above_(\d+k?)_tokens$/.exec(field)?.[1];
-    if (tier === undefined || typeof input !== 'number') continue;
+  const tiers = new Map<number, Record<string, number>>();
+  let threshold = Infinity;
+  for (const [field, rate] of Object.entries(price)) {
+    if (typeof rate !== 'number') continue;
+    const match = /^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost)_above_(\d+)(k?)_tokens$/.exec(field);
+    if (!match) continue;
+    const name = match[1]!;
+    const limit = Number(match[2]) * (match[3] ? 1000 : 1);
+    if (!Number.isSafeInteger(limit)) continue;
 
-    const threshold = tier.endsWith('k') ? Number(tier.slice(0, -1)) * 1000 : Number(tier);
-    if (Number.isSafeInteger(threshold) && (smallest === null || threshold < smallest.threshold)) {
-      smallest = { threshold, tier, input };
-    }
+    // flattenTiers 把第二段写成原数。同一门槛逐项优先用原数报价，千倍写法补缺。
+    const rates = tiers.get(limit) ?? {};
+    if (rates[name] === undefined || field === `${name}_above_${limit}_tokens`) rates[name] = rate;
+    tiers.set(limit, rates);
+    if (name === 'input_cost_per_token') threshold = Math.min(threshold, limit);
   }
 
-  if (smallest === null) return null;
-  const { threshold, tier, input } = smallest;
-  const suffix = `_above_${tier}_tokens`;
-  const output = numberOrNull(price[`output_cost_per_token${suffix}`]);
-  if (output === null) return null;
+  const rates = tiers.get(threshold);
+  if (rates?.input_cost_per_token === undefined || rates.output_cost_per_token === undefined) return null;
 
   return {
-    threshold, input, output,
-    cacheRead: numberOrNull(price[`cache_read_input_token_cost${suffix}`]),
-    cacheWrite: numberOrNull(price[`cache_creation_input_token_cost${suffix}`]),
+    threshold, input: rates.input_cost_per_token, output: rates.output_cost_per_token,
+    cacheRead: rates.cache_read_input_token_cost ?? null,
+    cacheWrite: rates.cache_creation_input_token_cost ?? null,
     cacheWrite1h: null,
   };
 }
@@ -66,7 +69,10 @@ function flattenTiers(price: Record<string, unknown>): Record<string, unknown> {
   const threshold: unknown = first.range[1];
   if (!isRecord(second) || typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold <= 0) return flat;
   const suffix = `_above_${threshold}_tokens`;
-  return { ...flat, ...Object.fromEntries(Object.entries(second).map(([field, rate]) => [field + suffix, rate])) };
+  for (const [field, rate] of Object.entries(second)) {
+    if (typeof rate === 'number') flat[field + suffix] = rate;
+  }
+  return flat;
 }
 
 const MAX_ALIAS_DEPTH = 8;
